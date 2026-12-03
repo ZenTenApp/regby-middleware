@@ -5,7 +5,7 @@
  * it, and stable placeholders replace what changes from run to run (keys, ids,
  * signatures, codes, times, ciphertext), so two reports differ only where the
  * protocol did. `wireChanges` lists those differences against a baseline
- * report, the last one from `main` in CI.
+ * report, in CI the last one from the pull request's base branch.
  */
 import { nip04 } from 'nostr-tools';
 import { getPublicKey, type Event } from 'nostr-tools/pure';
