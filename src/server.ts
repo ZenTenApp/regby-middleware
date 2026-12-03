@@ -17,10 +17,23 @@
  * A failure replies with its own `FAILURE_INTENT` and empty content. Every
  * reply links to the request via the `e` tag, and every reply about a code
  * names it in `CODE_TAG`, the only place the code travels.
+ *
+ * Requests arrive in either DM spec, NIP-04 or NIP-17 (see `nostr.ts`). The
+ * spec never changes the outcome, only the envelope: a reply goes out in its
+ * request's spec, a merchant notice in the spec of the merchant's code
+ * request, stored with the code.
  */
 import type { Event } from 'nostr-tools';
 import type { Config } from './config.ts';
-import { createTransport, type ReGBYTransport, type ReplyOptions, type ReplyTarget } from './nostr.ts';
+import {
+  createTransport,
+  kind4Request,
+  type InboundRequest,
+  type ReGBYTransport,
+  type ReplyOptions,
+  type ReplyTarget,
+} from './nostr.ts';
+import { GIFT_WRAP_KIND } from './nip17.ts';
 import {
   RotatingCodeStore,
   type CodeStoreLike,
@@ -47,13 +60,20 @@ import {
   type InboundIntent,
   type InboundMessage,
   type OutboundIntent,
+  type ParseFailure,
   type ParseResult,
 } from './protocol.ts';
 import { HttpAuditSink, NO_AUDIT, type AuditEntry, type AuditSink } from './audit-sender.ts';
 import { errorMessage, logger } from './logger.ts';
 
 /** What a call site adds to an audit record; the target supplies the rest. */
-type AuditFields = Omit<AuditEntry, 'pubkey' | 'requestEvent'>;
+type AuditFields = Omit<AuditEntry, 'pubkey' | 'requestEvent' | 'spec'>;
+
+/** Log line for each request dropped without a reply that operators should see. */
+const DROP_LOG: Record<Exclude<ParseFailure, 'silent'>, string> = {
+  binary: 'Binary content - dropping',
+  'too-long': 'Text too long for the relays - dropping',
+};
 
 /** Remember processed event ids so a relay re-delivery can't double-mint. */
 const SEEN_MAX = 50_000;
@@ -123,6 +143,8 @@ export class ReGBYBroker {
   private readonly redeemLimiter: RateLimiter;
   // Per-sender not-found redeem strikes; exceeding the cap blacklists a guesser.
   private readonly redeemFails: RateLimiter;
+  // Gift wraps opened per second, all senders: see `Config.unwrapRateMax`.
+  private readonly unwrapLimiter: RateLimiter;
   private readonly blacklist: Blacklist;
   private readonly auditSink: AuditSink;
   private readonly seen = new BoundedMap<string, true>(SEEN_MAX);
@@ -143,6 +165,7 @@ export class ReGBYBroker {
     this.mintLimiter = new RateLimiter(config.mintRateMax, config.mintRateWindowSeconds);
     this.redeemLimiter = new RateLimiter(config.redeemRateMax, config.redeemRateWindowSeconds);
     this.redeemFails = new RateLimiter(config.redeemFailMax, config.redeemRateWindowSeconds);
+    this.unwrapLimiter = new RateLimiter(config.unwrapRateMax, 1);
     this.blacklist = new Blacklist(config.blacklistSeconds);
     this.auditSink = deps.auditSink ?? (config.audit ? new HttpAuditSink(config.audit) : NO_AUDIT);
   }
@@ -159,7 +182,7 @@ export class ReGBYBroker {
     // replies. Codes persist across restarts, so earlier replies stay valid.
     this.sweepTimer = setInterval(() => {
       this.store.sweep();
-      for (const l of [this.limiter, this.mintLimiter, this.redeemLimiter, this.redeemFails]) {
+      for (const l of [this.limiter, this.mintLimiter, this.redeemLimiter, this.redeemFails, this.unwrapLimiter]) {
         l.sweep();
       }
       this.blacklist.sweep();
@@ -190,39 +213,63 @@ export class ReGBYBroker {
     if (event.pubkey === this.config.publicKey) return;
     if (!this.markSeen(event.id)) return;
 
-    // Blacklisted senders are dropped before any work (decrypt included).
-    if (this.blacklist.blocked(event.pubkey)) {
-      logger.debug('Dropped event from blacklisted sender', { from: event.pubkey.slice(0, 12) });
+    const request = this.read(event);
+    if (request === null) return;
+    const from = request.pubkey.slice(0, 12);
+
+    // Blacklisted senders are dropped before any further work: a kind 4 before
+    // its decrypt, a wrap (whose sender shows only once opened) before parsing.
+    if (this.blacklist.blocked(request.pubkey)) {
+      logger.debug('Dropped event from blacklisted sender', { from });
       return;
     }
 
-    const intent = extractIntent(event.tags);
+    const intent = extractIntent(request.tags);
     if (intent === null) return;
 
-    if (!this.limiter.allow(event.pubkey)) {
-      logger.warn('Rate limited', { from: event.pubkey.slice(0, 12) });
+    if (!this.limiter.allow(request.pubkey)) {
+      logger.warn('Rate limited', { from });
       return;
     }
 
-    const parsed = this.parse(intent, event);
+    const parsed = this.parse(intent, request);
     if (parsed === null) return;
-    const target: ReplyTarget = { recipientPubkey: event.pubkey, requestEventId: event.id };
+    const target: ReplyTarget = { recipientPubkey: request.pubkey, requestEventId: request.id, spec: request.spec };
     if (!parsed.ok) {
-      if (parsed.reason === 'binary') {
-        // Bytes, not text: no reply, nothing stored. Info, not warn: any
-        // signer can send bytes, and a flood must not drown the warn log.
-        logger.info('Binary content - dropping', {
-          id: event.id.slice(0, 12),
-          from: event.pubkey.slice(0, 12),
-          intent,
-        });
+      if (parsed.reason !== 'silent') {
+        // Bytes, or a text too long for the relays: no reply, nothing stored.
+        // Info, not warn: any signer can send either, and a flood must not
+        // drown the warn log.
+        logger.info(DROP_LOG[parsed.reason], { id: request.id.slice(0, 12), from, intent });
         return;
       }
-      logger.debug('Unusable request - dropping', { id: event.id.slice(0, 12), intent });
+      logger.debug('Unusable request - dropping', { id: request.id.slice(0, 12), intent });
       return;
     }
 
-    await this.dispatch(target, parsed.message, event.created_at);
+    await this.dispatch(target, parsed.message, request.createdAt);
+  }
+
+  /**
+   * The request an event carries, or null when there is none to answer. A
+   * kind 4 is one as it stands. A gift wrap is opened only within the unwrap
+   * budget: its sender shows only after both layers are decrypted, so no
+   * per-sender limit can act first. Its inner message is the request, so a
+   * second wrap around one already handled is a re-delivery too.
+   */
+  private read(event: Event): InboundRequest | null {
+    if (event.kind !== GIFT_WRAP_KIND) return kind4Request(event);
+    if (!this.unwrapLimiter.allow(GLOBAL_KEY)) {
+      logger.warn('Global unwrap rate limit hit - dropping', { id: event.id.slice(0, 12) });
+      return null;
+    }
+    const request = this.transport.unwrap(event);
+    if (request === null) {
+      logger.debug('Gift wrap failed to open - dropping', { id: event.id.slice(0, 12) });
+      return null;
+    }
+    if (request.pubkey === this.config.publicKey || !this.markSeen(request.id)) return null;
+    return request;
   }
 
   /**
@@ -230,17 +277,17 @@ export class ReGBYBroker {
    * protocol, so it is never decrypted. A code request's content is the
    * merchant's text. Null when that content does not decrypt.
    */
-  private parse(intent: InboundIntent, event: Event): ParseResult | null {
-    if (intent === 'request_regby_content') return parseRedeem(event.tags);
+  private parse(intent: InboundIntent, request: InboundRequest): ParseResult | null {
+    if (intent === 'request_regby_content') return parseRedeem(request.tags);
     let plaintext: string;
     try {
-      plaintext = this.transport.decrypt(event.pubkey, event.content);
+      plaintext = this.transport.open(request);
     } catch {
-      logger.debug('Decrypt failed - dropping', { id: event.id.slice(0, 12) });
+      logger.debug('Decrypt failed - dropping', { id: request.id.slice(0, 12) });
       return null;
     }
     // Raw decrypted merchant content. Debug only - sensitive.
-    logger.debug('Inbound plaintext', { intent, from: event.pubkey.slice(0, 12), plaintext });
+    logger.debug('Inbound plaintext', { intent, from: request.pubkey.slice(0, 12), plaintext });
     return parseCodeRequest(plaintext);
   }
 
@@ -275,6 +322,7 @@ export class ReGBYBroker {
       const minted = this.store.mint(message.content, this.clampStart(createdAt), {
         merchantPubkey: target.recipientPubkey,
         requestEvent: target.requestEventId,
+        spec: target.spec,
       });
       if (!minted) {
         logger.warn('Mint failed (store full / no free code)', { size: this.store.size });
@@ -377,6 +425,7 @@ export class ReGBYBroker {
    * got it, a bare conflict for each one refused after. Stamped with the
    * store's `notice.at`, not publish time, so the notices of a code keep the
    * order their customers arrived in, each listed after the customer's own reply.
+   * Sent in the spec the merchant asked for the code in, whatever the customer's.
    */
   private async notifyMerchant(
     notice: MerchantNotice,
@@ -386,6 +435,7 @@ export class ReGBYBroker {
     const target: ReplyTarget = {
       recipientPubkey: notice.origin.merchantPubkey,
       requestEventId: notice.origin.requestEvent,
+      spec: notice.origin.spec,
     };
     const delivered = await this.answer(
       target,
@@ -427,6 +477,7 @@ export class ReGBYBroker {
       ...fields,
       pubkey: target.recipientPubkey,
       requestEvent: target.requestEventId,
+      spec: target.spec,
     });
   }
 }

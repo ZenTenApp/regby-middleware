@@ -14,7 +14,7 @@
  * redeem) and for the delivered merchant notice, which echoes it; a conflict
  * notice carries none. Content is opaque, so nothing here reads or redacts it.
  */
-import { MAX_CONTENT_LENGTH, REGBY_CODE_RE } from './protocol.ts';
+import { DM_SPECS, MAX_CONTENT_LENGTH, REGBY_CODE_RE, type DmSpec } from './protocol.ts';
 import { required } from './env.ts';
 
 export const AUDIT_EVENTS = [
@@ -39,8 +39,10 @@ export interface AuditRecord {
   event: AuditEvent;
   /** Full hex pubkey of the sender. */
   pubkey: string;
-  /** Id of the inbound Nostr event this record answers. */
+  /** Id of the inbound request this record answers (a NIP-17 request's inner message id). */
   requestEvent: string;
+  /** The DM spec of the reply or notice: the request's own, or for a merchant notice the code request's. */
+  spec: DmSpec;
   code: string | null;
   /** Full content, opaque; only on a served request or a delivered notice (see header). */
   content: string | null;
@@ -89,6 +91,7 @@ const RECORD_FIELDS: Record<keyof AuditRecord, Check> = {
   event: (v) => typeof v === 'string' && (AUDIT_EVENTS as readonly string[]).includes(v),
   pubkey: matches(HEX64_RE),
   requestEvent: matches(HEX64_RE),
+  spec: (v) => typeof v === 'string' && (DM_SPECS as readonly string[]).includes(v),
   code: orNull(matches(REGBY_CODE_RE)),
   content: orNull(shortString(MAX_CONTENT_LENGTH)),
   reason: orNull(shortString(REASON_MAX)),

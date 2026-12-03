@@ -104,6 +104,14 @@ Branch flow: features branch from `staging` and merge into it; a push to
 `staging` deploys the [staging stack](#staging) the same way. `staging` is
 merged into `main` to release.
 
+The release pull request into `main` runs
+[`.github/workflows/checks.yml`](../.github/workflows/checks.yml) first:
+typecheck, unit tests, and the end-to-end run on mock relays, whose report is
+posted on the pull request as one comment, updated on every push (see the
+README, "End-to-end tests"). Mark its two jobs, "Typecheck and unit tests"
+and "End-to-end (mock relays)", as required status checks on `main` under
+**Settings > Branches**, so a failing run blocks the merge.
+
 ### Secrets
 
 Set under **Settings > Environments > production**; staging deploys reuse
@@ -195,6 +203,8 @@ still queued after that are lost and logged as `Audit records lost at shutdown`.
 | `Code consumed but its reply reached no relay` | warn | A customer lost a redeem; the merchant has to re-mint. |
 | `Relay AUTH failed`, `Dropping wedged relay socket` | warn | A relay is unhealthy; the broker reconnects on its own. |
 | `Global mint rate limit hit`, `Global redeem rate limit hit` | warn | Traffic at the global ceilings: a flood, or limits set too low. |
+| `Global unwrap rate limit hit` | warn | More NIP-17 gift wraps than `REGBY_UNWRAP_RATE_MAX` per second: a flood, or the cap set too low. Wraps past it are dropped unopened. |
+| `Reply accepted by no relay` with `spec: nip17` | warn | The relays refuse kind 1059: NIP-17 needs them configured for it (docs/protocol.md, Dedicated relays). |
 | `Blacklisted sender - repeated code guessing` | warn | A sender hit `REGBY_REDEEM_FAIL_MAX`. |
 | `Mint failed (store full / no free code)` | warn | `REGBY_STORE_MAX` reached; merchants get `regby_code_busy`. |
 | `Day rotation failed - staying on the previous file` | error | Today's file could not be opened; retried on every operation. Check disk space and permissions on `./data`. |

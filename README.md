@@ -50,9 +50,11 @@ warning: whoever was first may have read the code off the merchant's screen.
 After the minute the code answers `regby_code_expired` until it is an hour old, then
 `regby_code_locked` until 72 h, and only then can the number be issued again.
 
-Every message is a NIP-04 encrypted kind 4 DM on dedicated DM relays that
-serve a DM only to its author and its recipient
-([Read access](docs/protocol.md#read-access)). The broker holds **no funds and
+Every message is an encrypted DM, NIP-17 (recommended) or NIP-04, on
+dedicated DM relays that serve a DM only to its recipient (and a kind 4 to its
+author) ([Read access](docs/protocol.md#read-access)). The broker answers each
+request in the spec it came in, so a merchant and a customer never need to
+share one ([Two DM specs](docs/protocol.md#two-dm-specs)). The broker holds **no funds and
 no wallet keys**, only its own Nostr key, and never interprets the content it
 carries: validating it is the recipient's job.
 
@@ -119,6 +121,73 @@ npm run dev:audit-sink    # in a second terminal
 | `npm start` / `npm run start:audit-sink` | Run the compiled build |
 | `npm run typecheck` | `tsc --noEmit` over sources and tests |
 | `npm test` | Node test runner. The Postgres tests run only with `REGBY_AUDIT_TEST_DATABASE_URL` and `REGBY_AUDIT_TEST_DATABASE_CA` set |
+| `npm run e2e` | End-to-end run on mock relays, or the real DM relays with `E2E_RELAYS` (see below) |
+
+## End-to-end tests
+
+`npm run e2e` starts a broker in-process with a fresh throwaway key, 12 s
+codes and a temporary store, and drives it with fresh client keys. By default
+it runs on two mock relays in the same process (`src/e2e/mock-relay.ts`),
+about 75 s. They enforce what the broker depends on in dm1 and dm2: NIP-42
+AUTH, a kind 4 served only to its author and `p` and a wrap only to its `p`,
+an unauthenticated read refused as dm1 refuses it (`CLOSED auth-required:`) or
+answered as dm2 does (a bare EOSE that stays deaf), a `client` tag on every
+write, 4096 bytes per event, expiration at most 72 h out and honoured, kind 5
+refused.
+
+It covers every merchant/customer spec pairing (NIP-04 and NIP-17), several
+customers and a retry in the other spec, codes by age, guessing and the
+blacklist, empty, at-the-limit and too-long texts, NIP-17 wraps the broker
+must ignore (group, forged seal, backdated), `regby_code_busy`, a logged-in
+stranger seeing nothing, the audit `spec` of each row, replies gone after
+their expiry, and a wedged relay (connected, never answering) that must not
+hold back the other one.
+
+`npm run e2e -- --report <dir>` also writes the report there:
+`e2e-report.json`, `e2e-report.md` and `comment.md` (the same, cut to fit a
+GitHub comment). Besides the checks, it shows every event of each flow as the
+relays stored it and as its recipient opens it (wrap, seal, message), with
+placeholders for what changes from run to run (keys, ids, codes, times,
+ciphertext). Two runs of the same code give the same report, so
+`--baseline <e2e-report.json>` lists only what changed on the wire.
+
+### In CI
+
+`.github/workflows/checks.yml` runs on every pull request into `main`:
+typecheck and unit tests, and the end-to-end on the mock relays. The report
+goes on the pull request as one comment, updated on every push, with "Wire
+changes vs `main`" against the report of `main`'s last push, and in full in
+the job summary and the `e2e-report` artifact. Both jobs are meant as
+required checks on `main`.
+
+### On the real relays (manual)
+
+The mocks cannot notice a real relay changing its rules. Before a release
+that touches envelopes, tags or relay settings, run the same checks on dm1 and
+dm2:
+
+```bash
+E2E_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run e2e            # about 2 min
+E2E_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run e2e -- --slow  # also waits for replies to expire
+```
+
+It never touches the staging or production broker, and its events expire
+within minutes. The wire report needs the mocks; on real relays the report
+has the checks only.
+
+To click through regby-web against a local broker, run a broker on a
+throwaway key, then point regby-web at its pubkey:
+
+```bash
+# regby-middleware: a fresh key, no audit sink, a temporary store
+export REGBY_PRIVATE_KEY=$(node -e "import('nostr-tools/pure').then(({generateSecretKey})=>import('nostr-tools/utils').then(({bytesToHex})=>console.log(bytesToHex(generateSecretKey()))))")
+REGBY_EXPECTED_PUBKEY= REGBY_AUDIT_URL= REGBY_DB_PATH=/tmp/regby-local.db \
+  REGBY_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run dev
+# its pubkey is in the "regby-middleware booting" line
+
+# regby-web
+VITE_REGBY_MIDDLEMAN_PUBKEY=<that pubkey> npm run dev
+```
 
 ## Layout
 
@@ -127,7 +196,9 @@ npm run dev:audit-sink    # in a second terminal
 | `src/index.ts` | Broker entry point, graceful shutdown |
 | `src/server.ts` | Broker: dedup, rate limits, dispatch of mint and redeem |
 | `src/protocol.ts` | Intents, tags, envelope checks (binary, size, code shape) |
-| `src/nostr.ts` | Relay pool, NIP-42 AUTH, NIP-04, publish, NIP-09 deletions |
+| `src/nostr.ts` | Relay pool, NIP-42 AUTH, NIP-04 and NIP-17 replies, publish, NIP-09 deletions |
+| `src/nip17.ts` | NIP-17 gift wraps: open with every check (seal signature, author, recipient), wrap without backdating |
+| `src/e2e/` | End-to-end run (`npm run e2e`): mock relays, test clients, the report; not part of the build |
 | `src/store.ts` | SQLite code store, per-UTC-day file rotation |
 | `src/config.ts` | Broker config loading and boot-time checks |
 | `src/env.ts` | Env readers shared by both config loaders |

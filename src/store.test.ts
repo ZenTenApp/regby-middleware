@@ -17,7 +17,7 @@ const TTL = 120; // 2-min validity
 const RETAIN = 3600; // 1-h retention
 
 /** The merchant behind every code these tests mint. */
-const ORIGIN: CodeOrigin = { merchantPubkey: 'a'.repeat(64), requestEvent: 'b'.repeat(64) };
+const ORIGIN: CodeOrigin = { merchantPubkey: 'a'.repeat(64), requestEvent: 'b'.repeat(64), spec: 'nip04' };
 
 /** The customer who redeems first; the others arrive once the code is used. */
 const CUSTOMER = 'e'.repeat(64);
@@ -473,22 +473,23 @@ test('a clock stepping back across midnight stays on today\'s file and keeps its
   }
 });
 
-/** Every row's origin keyed by code, read straight from the file (store closed). */
-function originsOnDisk(path: string): Map<string, [string | null, string | null]> {
+/** Every row's origin (merchant, request, spec) keyed by code, read straight from the file (store closed). */
+function originsOnDisk(path: string): Map<string, [string | null, string | null, string | null]> {
   const db = new DatabaseSync(path);
-  const rows = db.prepare('SELECT code, merchant_pubkey, request_event FROM codes').all() as {
+  const rows = db.prepare('SELECT code, merchant_pubkey, request_event, merchant_spec FROM codes').all() as {
     code: string;
     merchant_pubkey: string | null;
     request_event: string | null;
+    merchant_spec: string | null;
   }[];
   db.close();
-  return new Map(rows.map((r) => [r.code, [r.merchant_pubkey, r.request_event]]));
+  return new Map(rows.map((r) => [r.code, [r.merchant_pubkey, r.request_event, r.merchant_spec]]));
 }
 
-test('a redeem returns who asked for the code, again on the winner\'s retry', () => {
+test('a redeem returns who asked for the code and in which spec, again on the winner\'s retry', () => {
   const clock = fixedClock();
   const store = memStore(clock);
-  const other: CodeOrigin = { merchantPubkey: 'c'.repeat(64), requestEvent: 'd'.repeat(64) };
+  const other: CodeOrigin = { merchantPubkey: 'c'.repeat(64), requestEvent: 'd'.repeat(64), spec: 'nip17' };
   const mine = store.mint('defito://mine', clock.now(), ORIGIN);
   const theirs = store.mint('defito://theirs', clock.now(), other);
   assert.ok(mine && theirs);
@@ -510,7 +511,7 @@ test('rotation wipes each archived code\'s origin along with its invoice', () =>
     // The live copy crossed over with its origin; the archive kept neither.
     assert.deepEqual(store.redeem(minted.code, CUSTOMER), served('defito://base/0xabc', clock.now()));
     store.close();
-    assert.deepEqual(originsOnDisk(day1).get(minted.code), [null, null]);
+    assert.deepEqual(originsOnDisk(day1).get(minted.code), [null, null, null]);
   } finally {
     rmDb(day1);
     rmDb(dailyDbPath(base, clock.now()));
@@ -529,7 +530,7 @@ test('a startup scrub wipes origins from an archive no roll retired', () => {
     clock.tick(2 * CODE_REUSE_SECONDS); // back two days later: nothing to carry
     const store = new RotatingCodeStore(TTL, RETAIN, 100, base, clock.now);
     store.close();
-    assert.deepEqual(originsOnDisk(day1).get(minted.code), [null, null]);
+    assert.deepEqual(originsOnDisk(day1).get(minted.code), [null, null, null]);
   } finally {
     rmDb(day1);
     rmDb(dailyDbPath(base, clock.now()));
@@ -589,7 +590,7 @@ test('a carry from the last pre-rename schema (uri plus origin) keeps the origin
     store.close();
     // The startup scrub upgraded yesterday's file and wiped it.
     assert.equal(contentOnDisk(day1).get('12345678'), '');
-    assert.deepEqual(originsOnDisk(day1).get('12345678'), [null, null]);
+    assert.deepEqual(originsOnDisk(day1).get('12345678'), [null, null, null]);
   } finally {
     rmDb(day1);
     rmDb(dailyDbPath(base, clock.now()));

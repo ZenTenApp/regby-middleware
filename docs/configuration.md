@@ -53,6 +53,7 @@ issue) is a constant, `CODE_REUSE_SECONDS` in `src/store.ts`, not a setting.
 | `REGBY_RATE_MAX` / `REGBY_RATE_WINDOW_SECONDS` | `30` / `60` | Events processed per sender per window. Excess is dropped silently. |
 | `REGBY_MINT_RATE_MAX` / `REGBY_MINT_RATE_WINDOW_SECONDS` | `300` / `60` | Mints per window across all senders. Excess is dropped silently. |
 | `REGBY_REDEEM_RATE_MAX` / `REGBY_REDEEM_RATE_WINDOW_SECONDS` | `300` / `60` | Redeems per window across all senders. Bounds code guessing by an attacker rotating fresh keys. |
+| `REGBY_UNWRAP_RATE_MAX` | `50` | NIP-17 gift wraps opened per second, across all senders. A wrap names its sender only after two decrypts, so per-sender limits can't stop a flood before that work; past this cap wraps are dropped unopened. Kind 4 is not counted. |
 | `REGBY_REDEEM_FAIL_MAX` | `10` | `not-found` or `locked` redeems one sender may make within the redeem window before it is blacklisted. |
 | `REGBY_BLACKLIST_SECONDS` | `86400` | How long a blacklisted sender is ignored. |
 

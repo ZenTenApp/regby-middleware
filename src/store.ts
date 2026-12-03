@@ -20,9 +20,10 @@
  * decides validity but does decide when the number may be reused (below),
  * `redeemed_at` = when the code was redeemed, NULL until then, `redeemed_by` =
  * the customer pubkey that redeemed it, and the code's
- * origin (`merchant_pubkey`, `request_event`): who asked for it and with which
- * event, so a redeem can name the merchant to the customer and notify the
- * merchant on their own request thread.
+ * origin (`merchant_pubkey`, `request_event`, `merchant_spec`): who asked for
+ * it, with which event and in which DM spec, so a redeem can name the merchant
+ * to the customer and notify the merchant on their own request thread, in the
+ * spec they asked in.
  *
  * **No reuse for 72 h**: a row is DELETED only `CODE_REUSE_SECONDS` (72 h) after
  * its `created_at`, so the primary key keeps that number out of every mint until
@@ -66,6 +67,7 @@ import { randomInt } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join, parse } from 'node:path';
 import { monotonic, nowSeconds } from './time.ts';
+import { DM_SPECS, type DmSpec } from './protocol.ts';
 import { errorMessage, logger } from './logger.ts';
 
 export interface MintResult {
@@ -74,11 +76,13 @@ export interface MintResult {
   expiresAt: number;
 }
 
-/** Who asked for a code: the merchant, by signed pubkey, and their request event. */
+/** Who asked for a code: the merchant, by signed pubkey, their request event and its spec. */
 export interface CodeOrigin {
   /** Hex pubkey that signed the `request_regby_code`, never anything claimed in the content. */
   merchantPubkey: string;
   requestEvent: string;
+  /** The spec the code was requested in, and so the one the merchant's notices go out in. */
+  spec: DmSpec;
 }
 
 export type RedeemFailureReason = 'not-found' | 'locked' | 'expired' | 'redeemed';
@@ -127,6 +131,7 @@ interface CodeRow {
   redeemed_by: string | null;
   merchant_pubkey: string | null;
   request_event: string | null;
+  merchant_spec: string | null;
 }
 
 /**
@@ -138,12 +143,14 @@ interface CodeRow {
  *     `expired`, not `redeemed`, for the rest of its answer window.
  *   - origin: unknown, so its redeem names no merchant and notifies none.
  *   - `redeemed_by`: no known winner, so nobody is served the code again.
+ *   - `merchant_spec`: minted before NIP-17, so the merchant asked over NIP-04.
  */
 const LATE_COLUMNS = {
   redeemed_at: 'INTEGER',
   merchant_pubkey: 'TEXT',
   request_event: 'TEXT',
   redeemed_by: 'TEXT',
+  merchant_spec: 'TEXT',
 } as const;
 
 function columnNames(db: DatabaseSync, schema: string): Set<string> {
@@ -198,8 +205,10 @@ export const CODE_REUSE_SECONDS = 3 * DAY_SECONDS;
 const HAS_ORIGIN_SQL = 'merchant_pubkey IS NOT NULL AND request_event IS NOT NULL';
 
 /** Empties every content, origin and customer pubkey in a file leaving service (rotation, startup scrub). */
-const WIPE_SQL = `UPDATE codes SET content = '', merchant_pubkey = NULL, request_event = NULL, redeemed_by = NULL
-  WHERE content != '' OR merchant_pubkey IS NOT NULL OR request_event IS NOT NULL OR redeemed_by IS NOT NULL;
+const WIPE_SQL = `UPDATE codes SET content = '', merchant_pubkey = NULL, request_event = NULL, merchant_spec = NULL,
+    redeemed_by = NULL
+  WHERE content != '' OR merchant_pubkey IS NOT NULL OR request_event IS NOT NULL OR merchant_spec IS NOT NULL
+    OR redeemed_by IS NOT NULL;
   DELETE FROM redeemers;`;
 
 const CODE_SPACE = 100_000_000; // eight digits: 00000000–99999999
@@ -246,11 +255,13 @@ export class CodeStore implements CodeStoreLike {
     `);
     upgradeSchema(this.db);
     this.insertStmt = this.db.prepare(
-      `INSERT OR IGNORE INTO codes (code, content, created_at, expires_at, retain_until, merchant_pubkey, request_event)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO codes
+         (code, content, created_at, expires_at, retain_until, merchant_pubkey, request_event, merchant_spec)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.selectStmt = this.db.prepare(
-      'SELECT content, created_at, expires_at, retain_until, redeemed_at, redeemed_by, merchant_pubkey, request_event FROM codes WHERE code = ?',
+      `SELECT content, created_at, expires_at, retain_until, redeemed_at, redeemed_by,
+         merchant_pubkey, request_event, merchant_spec FROM codes WHERE code = ?`,
     );
     // Guarded on the row, not on the caller's earlier read: only an unused,
     // unexpired row flips, so `changes` alone is the redeem verdict. A row from
@@ -307,6 +318,7 @@ export class CodeStore implements CodeStoreLike {
         retainUntil,
         origin.merchantPubkey,
         origin.requestEvent,
+        origin.spec,
       );
       if (Number(result.changes) === 1) return { code, expiresAt };
     }
@@ -327,9 +339,14 @@ export class CodeStore implements CodeStoreLike {
     if (!row || now >= row.created_at + CODE_REUSE_SECONDS) return { ok: false, reason: 'not-found' };
     if (now >= row.retain_until) return { ok: false, reason: 'locked' };
     if (now >= row.expires_at) return { ok: false, reason: 'expired' };
-    const origin =
+    const origin: CodeOrigin | null =
       row.merchant_pubkey !== null && row.request_event !== null
-        ? { merchantPubkey: row.merchant_pubkey, requestEvent: row.request_event }
+        ? {
+            merchantPubkey: row.merchant_pubkey,
+            requestEvent: row.request_event,
+            // NULL is a code from before NIP-17, so NIP-04.
+            spec: DM_SPECS.find((spec) => spec === row.merchant_spec) ?? 'nip04',
+          }
         : null;
     // A wiped archive row inside its minute: nothing to serve, nobody to notify.
     if (row.content === '' && origin === null) return { ok: false, reason: 'expired' };

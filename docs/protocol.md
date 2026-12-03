@@ -20,10 +20,14 @@ Public spec, for client implementers: [spec.md](spec.md).
 
 ## Wire format
 
-Every message is a Nostr **DM, kind 4**, with NIP-04 encrypted `content`.
+Every message is a Nostr DM in one of two specs, chosen by the client per
+request: a NIP-04 **kind 4**, or a NIP-17 **gift wrap** (see
+[Two DM specs](#two-dm-specs)). The shape below is the same in both; under
+NIP-17 it is the kind 14 message inside the wrap.
 
-- **Content** is the merchant's raw text, no JSON wrapper (up to 4096
-  characters, empty included). It is never the code. The redeem request and
+- **Content** is the merchant's raw text, no JSON wrapper, empty included, up
+  to what fits the relays: 1053 ASCII characters, fewer with line breaks or
+  quotes (see [Dedicated relays](#dedicated-relays)). It is never the code. The redeem request and
   every failure carry `""`.
 - **Empty content is never encrypted**, in either direction. A failure reply,
   a success carrying empty content, and an empty request all travel as a raw
@@ -45,11 +49,54 @@ Every message is a Nostr **DM, kind 4**, with NIP-04 encrypted `content`.
   `request_regby_code` is ignored. See
   [Pairing and code tags are plaintext](#pairing-and-code-tags-are-plaintext).
 
-NIP-04 is required on this kind because it is what every client reading these
-relays opens a kind 4 with; a NIP-44 payload would simply never be seen.
-NIP-04 is unauthenticated, so **sender authenticity comes from the event
-signature alone**, never from a successful decrypt. Tags are covered by the
-signature, so intents and pairing tags are authenticated too.
+NIP-04 is unauthenticated, so for a kind 4 **sender authenticity comes from
+the event signature alone**, never from a successful decrypt. Tags are covered
+by the signature, so intents and pairing tags are authenticated too. Under
+NIP-17 the seal's signature plays that part (below).
+
+### Two DM specs
+
+The broker speaks both and translates, so no two parties need to share a spec:
+
+- **Replies go out in their request's spec**: `regby_code`, `regby_content`
+  and every failure.
+- **Merchant notices go out in the spec of the merchant's code request**:
+  `regby_content_delivered` and `regby_conflict` answer no request of the
+  merchant's at that moment, so the code stores the spec at mint
+  (`merchant_spec`; a code minted before NIP-17 reads as NIP-04).
+- **The spec never changes the outcome.** A customer asking again in the other
+  spec is the same pubkey, served again as a repeat with no new notice; a
+  merchant sending one request in both specs gets two codes, one per spec.
+- The broker never starts a conversation: every message it sends names a
+  request in its `e` tag. Only event 6, customer to merchant, is a fresh DM,
+  and the broker never sees it.
+
+NIP-17 in the broker (`src/nip17.ts`):
+
+- A wrap is opened only after the same checks as everywhere else in the
+  NIP-17 world, which nostr-tools' `unwrapEvent` skips: the seal's signature
+  must verify, its signer must be the inner message's author, the inner
+  message must be kind 14 and addressed to the broker alone (a group message
+  means others saw the code), and the inner id is recomputed, never taken
+  from the sender. A wrap failing any of them is dropped without a reply.
+- **Unwrap budget**: a wrap names its sender only after two decrypts, so no
+  per-sender limit can act first. At most `REGBY_UNWRAP_RATE_MAX` (50) wraps
+  are opened per second across all senders; past it they are dropped
+  unopened. Kind 4 is not affected.
+- **Seen ids**: a wrap id is checked before it is opened, and the inner
+  message id after, so neither a relay re-delivery nor a second wrap around a
+  handled request is answered twice.
+- **No backdating**: ReGBY wraps and seals carry the message's real time,
+  unlike NIP-59's suggestion to randomise it up to two days back. The broker
+  subscribes to kind 1059 with the same recent `since` as kind 4; a client
+  that backdates its wrap is not heard. A relay sees each wrap arrive anyway,
+  so backdating would hide little and cost a two-day replay on every
+  re-subscribe.
+- **Relay-facing tags**: the wrap carries only `p`, `expiration` and the
+  `client` tag the relays demand on every write. Everything else, the code
+  included, is inside.
+- **No NIP-09 for wraps**: a wrap is signed by a one-time key, so the broker
+  cannot delete it later; its `expiration` alone removes it.
 
 ### Intents
 
@@ -87,7 +134,8 @@ one that signed the request, not anything claimed inside the content. A
 refused redeem sends neither tag, and neither does the merchant's
 `regby_conflict`. `regby_code` is plaintext too.
 
-Plaintext is not public on the dedicated relays: they serve a kind 4 only to
+Under NIP-17 these tags ride inside the wrap, so relays never see them. Under
+NIP-04 they are plaintext, but not public on the dedicated relays: they serve a kind 4 only to
 its author and its `p` recipient (see [Read access](#read-access)). So a
 reply's tags, the live code included, reach the broker and the one peer the
 reply is addressed to, who already holds the code. Nobody else can read a
@@ -115,8 +163,10 @@ naming nobody (see [Redeeming](#redeeming-request_regby_content)).
 
 1. Decrypt. Drop silently, with no reply and nothing stored, if the content
    is **binary** (contains `U+FFFD`, NUL or C0 controls other than tab and line
-   breaks; NIP-04 decrypts bytes leniently into such text) or over 4096
-   characters. Empty and whitespace-only text are valid content.
+   breaks; NIP-04 decrypts bytes leniently into such text) or **too long**:
+   over 4096 characters, or long enough that its largest reply would not fit
+   the relays (`fitsRelays`, see [Dedicated relays](#dedicated-relays)). Empty
+   and whitespace-only text are valid content.
 2. Clamp the request's `created_at` to the server clock within
    `REGBY_CLOCK_SKEW_SECONDS`.
 3. Store `code -> { content, expires_at, retain_until, merchant, request event }`,
@@ -227,11 +277,27 @@ on one code adds a second each, bounded by the global redeem limit.
 ### Dedicated relays
 
 ReGBY runs on operator-run DM relays (`wss://dm1.zentext.me`,
-`wss://dm2.nostr.box`, `wss://dm3.npub.cx`). They accept kind 4 only, require
-AUTH and a `client` tag, cap NIP-40 expiration at 72 h and cap the
-**encrypted** content at 4 KB. NIP-04 adds about a third, so plaintext of
-roughly 3000 ASCII characters already fails at the relay even though the
-broker accepts 4096.
+`wss://dm2.nostr.box`, `wss://dm3.npub.cx`). They require AUTH and a `client`
+tag, cap NIP-40 expiration at 72 h, and refuse an event whose JSON is over
+4096 bytes (`blocked: event exceeds size limit`).
+
+| relay | software | kind 1059 (NIP-17), probed 2026-11-29 |
+| --- | --- | --- |
+| dm1.zentext.me | ORLY 0.66.0 | accepted from any author; served only to the AUTHed `p` recipient, stored and live |
+| dm2.nostr.box | nostr-rs-relay 0.9.0 | the same |
+| dm3.npub.cx | bkind (ZenTenApp/bkind, Khatru) | only from a client AUTHed as the wrap's author, which a one-time key never is; reads restricted the same way. Left as it is: NIP-17 travels on dm1 and dm2 |
+
+**Text limit.** The 4096 bytes are what bounds a text, through its largest
+reply: `regby_content_delivered` as a NIP-17 wrap is encrypted twice and
+padded in steps by NIP-44, so it passes 4096 bytes at 1054 ASCII characters
+(3979 bytes at 1053, 4663 at 1054). What counts is the text's length as
+JSON, in bytes: a line break, quote or backslash takes two, a non-ASCII
+character two to four, so such texts reach the limit sooner. A code is
+minted before the customer's spec is known, and a reply refused for its size
+would come after the code is spent, so the limit holds for every mint, NIP-04
+included. `fitsRelays` (`src/protocol.ts`) builds that wrap with a throwaway
+key and measures it as the relays do; regby-web runs the same check before
+sending.
 
 #### Read access
 
@@ -262,9 +328,11 @@ or changing a relay.
 | Guessing codes to harvest content | Global redeem ceiling (`REGBY_REDEEM_RATE_MAX`), plus `not-found` / `locked` strikes per sender leading to a 24 h blacklist with no reply. |
 | Onlookers flooding a merchant with notices | One notice per pubkey per code (`regby_content_delivered` or `regby_conflict`), only inside the code's minute, under the same per-sender and global redeem ceilings. |
 | A forged `created_at` stretching a code | Skew clamp (`REGBY_CLOCK_SKEW_SECONDS`). |
-| Relay re-delivery double-minting | Seen-id set. |
+| Relay re-delivery double-minting | Seen-id set: the event id, and for a gift wrap the inner message id too. |
+| A NIP-17 sender speaking for another key | Seal signature verified, and its signer must be the inner message's author. |
+| A flood of gift wraps | Global unwrap budget (`REGBY_UNWRAP_RATE_MAX`, 50/s): past it, wraps are dropped unopened. |
 | A wall clock stepping back reviving a code | Store time is monotonic within a process. |
-| Oversized or binary payloads | 4096-character cap and binary screen. |
+| Oversized or binary payloads | Binary screen, and the relay-fit text limit (`fitsRelays`). |
 | Secrets in logs | Decrypted content and live codes are logged at `debug` only. |
 
 > **Trust note.** For 72 h after issue the live store holds the plaintext
@@ -276,6 +344,16 @@ or changing a relay.
 > it against the merchant's npub.
 
 ## Known open points
+
+- dm3 refuses NIP-17 wraps (see [Dedicated relays](#dedicated-relays)), so a
+  NIP-17 message has two relays, not three.
+- Texts are limited to what fits one relay event once wrapped, 1053 ASCII
+  characters (fewer with line breaks, quotes or non-ASCII text), for NIP-04
+  merchants too. Longer ones need the relays' size cap
+  raised.
+- The ZentenPay wallet sends event 6 as a kind 4, an exception kept because it
+  is already built; the spec makes event 6 NIP-17. A merchant app that wants
+  ZentenPay customers' event 6 has to read kind 4 as well.
 
 - Not yet verified that every relay and NIP-04 client accepts a kind 4 with
   empty content; some clients may try to decrypt `""` and throw. Every
