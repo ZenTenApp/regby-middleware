@@ -6,7 +6,10 @@ MERCHANT pubkey = a1a1...a1a1
 CUSTOMER pubkey = c0c0...c0c0
 ```
 
-Transport is an encrypted **DM (kind 4)**. `content` is the merchant's **raw
+Transport is an encrypted DM. These examples show the NIP-04 **kind 4**
+envelope; under NIP-17 the same tags and content sit in a kind 14 message
+inside a gift wrap ([spec.md, Envelopes](spec.md#envelopes)), and each party
+hears back in the spec it used. `content` is the merchant's **raw
 content** (NIP-04 encrypted on the wire, shown decrypted below): any text,
 opaque to the server, no JSON wrapper. It travels on hops 1, 2, 4 and 5; hop 3
 and every failure carry a raw `""`. The code is never in `content`: it rides
@@ -40,7 +43,7 @@ Event on relay:
   "sig": "…"
 }
 ```
-Server: read `i:request_regby_code` → decrypt → drop it silently if it is binary or over 4096 characters → `store.mint(content, clampToSkew(created_at), { merchant pubkey, request event id })` → 8-digit code (SQLite row), valid 1 min from the merchant's `created_at` (or until first redeem), answering `regby_code_expired` for 1 h and held back from reuse for 72 h. The content is stored verbatim and never read: networks, coins, amounts, even whether it is a `defito://` invoice at all, are the receiving wallet's to check.
+Server: read `i:request_regby_code` → decrypt → drop it silently if it is binary or too long for its largest reply to fit the relays → `store.mint(content, clampToSkew(created_at), { merchant pubkey, request event id })` → 8-digit code (SQLite row), valid 1 min from the merchant's `created_at` (or until first redeem), answering `regby_code_expired` for 1 h and held back from reuse for 72 h. The content is stored verbatim and never read: networks, coins, amounts, even whether it is a `defito://` invoice at all, are the receiving wallet's to check.
 
 ## Hop 2 - middleman → merchant (`i: regby_code`)
 
@@ -267,7 +270,7 @@ without a `regby_code` tag.
 
 ## Notes
 
-- `content` shown decrypted - wire carries only NIP-04 ciphertext + plaintext tags (`from` / `to` included).
+- `content` shown decrypted - a kind 4 carries only NIP-04 ciphertext + plaintext tags (`from` / `to` included); a NIP-17 wrap shows relays only its recipient.
 - Intent is the `["i",<intent>]` tag (signed → authenticated); no `type` field, no `requestId`.
 - Correlation is the `["e", <request-event-id>]` reply tag.
 - The DM relays refuse writes without a `client` tag. The broker's events carry `["client","regby-middleware"]`; app events carry the app's own (omitted from the merchant and customer examples above).

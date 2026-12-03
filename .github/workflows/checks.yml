@@ -1,0 +1,135 @@
+# Checks on every pull request into a deployed branch (main, staging,
+# staging-2): typecheck and unit tests, and the end-to-end run on mock relays
+# (src/e2e/). The end-to-end report goes on the pull request as one comment,
+# updated in place on every push, with the full report in the job summary and
+# the `e2e-report` artifact.
+#
+# A push to one of those branches runs the end-to-end alone: its report is the
+# baseline the next pull request into that branch compares its wire against
+# ("Wire changes vs <branch>").
+#
+# Both jobs are meant as required checks on each of those branches
+# (Settings > Branches > Require status checks): "Typecheck and unit tests"
+# and "End-to-end (mock relays)".
+name: Checks
+
+on:
+  pull_request:
+    branches: [main, staging, staging-2]
+  push:
+    branches: [main, staging, staging-2]
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the running checks.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck and unit tests
+    # On a push, deploy.yml already runs them before deploying.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  e2e:
+    name: End-to-end (mock relays)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # the base branch's last report, the baseline
+      pull-requests: write # the report comment
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      - name: Fetch the base branch's last report
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          # None yet is fine, the report then says there is no baseline; so is
+          # an error, e.g. GitHub not knowing this workflow before its first run.
+          run_id=$(gh run list --repo "$REPO" --workflow checks.yml --branch "$BASE" --event push \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty') || run_id=""
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --repo "$REPO" --name e2e-report --dir baseline \
+              || echo "Run $run_id has no report"
+          fi
+
+      - name: End-to-end
+        env:
+          E2E_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          # A pull request compares with its base branch's report, absent or
+          # not; a push to the branch itself with nothing.
+          if [ "$EVENT" = pull_request ]; then
+            npm run e2e -- --report e2e-report --baseline baseline/e2e-report.json --baseline-branch "$BASE"
+          else
+            npm run e2e -- --report e2e-report
+          fi
+
+      # Not on cancel: a newer run is about to write all three.
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f e2e-report/e2e-report.md ]; then
+            cat e2e-report/e2e-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-report
+          path: e2e-report/
+          if-no-files-found: ignore
+          retention-days: 90
+
+      # A fork's token cannot comment; its report stays in the summary.
+      - name: Comment on the pull request
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          marker='<!-- regby-e2e-report -->'
+          body="$RUNNER_TEMP/comment.md"
+          if [ -f e2e-report/comment.md ]; then
+            cp e2e-report/comment.md "$body"
+            printf '\n\n[Run, full report and artifact](%s)\n' "$RUN_URL" >> "$body"
+          else
+            # Still replace the comment, so it never shows an older commit's pass.
+            printf '%s\n\n## ReGBY end-to-end: ❌ no report\n\nThe run for `%s` stopped before writing one: [logs](%s).\n' \
+              "$marker" "${SHA:0:7}" "$RUN_URL" > "$body"
+          fi
+          ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")
+          # The first; not `| head`, whose early exit fails the step under pipefail.
+          id=${ids%%$'\n'*}
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$body" > /dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null
+          fi
