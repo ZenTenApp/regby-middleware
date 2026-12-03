@@ -102,12 +102,15 @@ Every push to `main` runs [`.github/workflows/deploy.yml`](../.github/workflows/
 
 Branch flow: features branch from `staging` and merge into it; a push to
 `staging` deploys the [staging stack](#staging) the same way. `staging` is
-merged into `main` to release.
+merged into `main` to release. A push to `staging-2` deploys a second,
+separate [staging-2 stack](#staging-2), for work that should be tried apart
+from `staging`.
 
 ### Secrets
 
 Set under **Settings > Environments > production**; staging deploys reuse
-them all except the path:
+them all except the path. Every path must differ from the others: the deploy
+refuses two stacks in one checkout.
 
 | secret | value |
 | --- | --- |
@@ -118,7 +121,8 @@ them all except the path:
 | `DEPLOY_SSH_PORT` | SSH port behind the knock |
 | `DEPLOY_KNOCK_PORTS` | knock sequence, space separated, TCP |
 | `DEPLOY_PATH` | absolute path of the checkout on the server |
-| `DEPLOY_PATH_STAGING` | absolute path of the [staging](#staging) checkout; must differ from `DEPLOY_PATH` |
+| `DEPLOY_PATH_STAGING` | absolute path of the [staging](#staging) checkout |
+| `DEPLOY_PATH_STAGING_2` | absolute path of the [staging-2](#staging-2) checkout |
 
 ### Server prerequisites for CI
 
@@ -129,8 +133,9 @@ them all except the path:
   problem.
 - The firewall must accept `ESTABLISHED,RELATED` before the knock rule, or a
   long build drops the SSH session when the knock window closes.
-- Each checkout must stay on its branch (`main`, or `staging`) with no local
-  commits; the fast-forward refuses a diverged tree and fails the deploy.
+- Each checkout must stay on its branch (`main`, `staging` or `staging-2`)
+  with no local commits; the fast-forward refuses a diverged tree and fails
+  the deploy.
 
 ### Staging
 
@@ -162,6 +167,50 @@ own pubkey, so the two brokers never answer each other's events.
 
 Every manual command needs `-f docker-compose.staging.yml`; without it,
 compose reads production's file, which fails on the missing `.env`.
+
+### Staging-2
+
+A third checkout runs the `staging-2` branch, set up as [Staging](#staging)
+with `staging-2` in place of `staging` in the path, branch, env file and
+compose file: project, container and image `regby-staging-2` or
+`regby-middleware-staging-2`, from
+[`docker-compose.staging-2.yml`](../docker-compose.staging-2.yml). Its key is
+its own, never staging's or production's: two brokers on one key would both
+answer every request, each minting its own code.
+
+```bash
+git clone <repo> /opt/regby-staging-2 && cd /opt/regby-staging-2
+git checkout staging-2
+git config core.sshCommand "ssh -i ~/.ssh/<deploy key> -o IdentitiesOnly=yes"
+```
+
+Then write `.env.staging-2` there with a fresh key, derive its pubkey inside
+the image (the host needs no Node) and start the broker. The key goes
+straight into the file, owner-only, and is never printed:
+
+```bash
+( set -euo pipefail
+  compose="docker compose -f docker-compose.staging-2.yml"
+  [ ! -e .env.staging-2 ] || { echo ".env.staging-2 already exists: not overwriting"; exit 1; }
+  umask 077
+  cat > .env.staging-2 <<EOF
+# staging-2 broker: its own key, never staging's or production's.
+REGBY_PRIVATE_KEY=$(openssl rand -hex 32)
+REGBY_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box,wss://dm3.npub.cx
+REGBY_LOG_LEVEL=info
+EOF
+  $compose build
+  pub=$($compose run --rm -T regby node -e "import('nostr-tools/pure').then(async ({ getPublicKey }) => { const { hexToBytes } = await import('nostr-tools/utils'); process.stdout.write(getPublicKey(hexToBytes(process.env.REGBY_PRIVATE_KEY))) })")
+  [[ $pub =~ ^[0-9a-f]{64}$ ]] || { echo "could not derive the pubkey"; exit 1; }
+  echo "REGBY_EXPECTED_PUBKEY=$pub" >> .env.staging-2
+  $compose up -d
+  echo "staging-2 broker pubkey: $pub"
+)
+```
+
+Then set `DEPLOY_PATH_STAGING_2` to this checkout's path, and put the printed
+pubkey into regby-web's `.env.staging-2`, which builds the staging-2 site.
+Every manual command needs `-f docker-compose.staging-2.yml`.
 
 ### Rollback
 
