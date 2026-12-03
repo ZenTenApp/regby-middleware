@@ -6,7 +6,8 @@
  *
  *   npm run e2e                     two mock relays in process (`mock-relay.ts`)
  *   npm run e2e -- --report <dir>   also write the report (`report.ts`) there
- *     --baseline <file>             and compare its wire with that report's
+ *     --baseline <file>             and compare its wire with that report's,
+ *     --baseline-branch <name>      the last of branch <name> (default main)
  *   E2E_RELAYS=wss://a,wss://b      real relays instead, about two minutes
  *   E2E_RELAYS=... --slow           also wait for replies to expire on them
  *
@@ -33,8 +34,8 @@ import {
   KeyRing,
   parseReport,
   renderMarkdown,
+  type Baseline,
   type CheckResult,
-  type E2EReport,
   type FlowSpec,
 } from './report.ts';
 
@@ -515,9 +516,12 @@ if (reportDir !== undefined) {
   });
   const baselinePath = option('--baseline');
   // No flag: no comparison. A missing or unreadable file: reported as no baseline, not a failure.
-  let baseline: E2EReport | null | undefined;
+  let baseline: Baseline | undefined;
   if (baselinePath !== undefined) {
-    baseline = existsSync(baselinePath) ? parseReport(readFileSync(baselinePath, 'utf8')) : null;
+    baseline = {
+      branch: option('--baseline-branch') ?? 'main',
+      report: existsSync(baselinePath) ? parseReport(readFileSync(baselinePath, 'utf8')) : null,
+    };
   }
   mkdirSync(reportDir, { recursive: true });
   writeFileSync(join(reportDir, 'e2e-report.json'), JSON.stringify(report, null, 2));

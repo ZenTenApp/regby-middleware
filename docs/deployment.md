@@ -104,13 +104,13 @@ Branch flow: features branch from `staging` and merge into it; a push to
 `staging` deploys the [staging stack](#staging) the same way. `staging` is
 merged into `main` to release.
 
-The release pull request into `main` runs
-[`.github/workflows/checks.yml`](../.github/workflows/checks.yml) first:
+Every pull request into a deployed branch, the release into `main` included,
+runs [`.github/workflows/checks.yml`](../.github/workflows/checks.yml) first:
 typecheck, unit tests, and the end-to-end run on mock relays, whose report is
 posted on the pull request as one comment, updated on every push (see the
 README, "End-to-end tests"). Mark its two jobs, "Typecheck and unit tests"
-and "End-to-end (mock relays)", as required status checks on `main` under
-**Settings > Branches**, so a failing run blocks the merge.
+and "End-to-end (mock relays)", as required status checks on each deployed
+branch under **Settings > Branches**, so a failing run blocks the merge.
 
 ### Secrets
 

@@ -533,12 +533,17 @@ function failureList(checks: CheckResult[]): string | null {
   return `### Failed checks\n\n${lines.join('\n')}`;
 }
 
+/** What a pull request's wire is compared with: its base branch's last report, null while there is none. */
+export interface Baseline {
+  branch: string;
+  report: E2EReport | null;
+}
+
 /**
- * The report as markdown. `baseline` undefined leaves out the comparison,
- * null says there was none to compare with. Past `budget` characters the
- * remaining flows are left to the artifact.
+ * The report as markdown. `baseline` undefined leaves out the comparison.
+ * Past `budget` characters the remaining flows are left to the artifact.
  */
-export function renderMarkdown(report: E2EReport, baseline: E2EReport | null | undefined, budget = Infinity): string {
+export function renderMarkdown(report: E2EReport, baseline: Baseline | undefined, budget = Infinity): string {
   const failed = report.checks.filter((c) => !c.ok).length;
   const total = report.checks.length;
   const verdict = failed === 0 ? `✅ all ${total} checks passed` : `❌ ${failed} of ${total} checks failed`;
@@ -552,11 +557,12 @@ export function renderMarkdown(report: E2EReport, baseline: E2EReport | null | u
     ...(failures === null ? [] : [failures]),
   ];
   if (baseline !== undefined && report.wire !== null) {
+    const branch = `\`${baseline.branch}\``;
     const changes =
-      baseline === null || baseline.wire === null
-        ? 'No baseline: `main` has no report yet.'
-        : wireChanges(report.wire, baseline.wire);
-    head.push(`### Wire changes vs \`main\`\n\n${changes}`);
+      baseline.report === null || baseline.report.wire === null
+        ? `No baseline: ${branch} has no report yet.`
+        : wireChanges(report.wire, baseline.report.wire);
+    head.push(`### Wire changes vs ${branch}\n\n${changes}`);
   }
   if (report.wire === null) return [...head, '_Live relays: the wire is recorded only on the mock relays._'].join('\n\n');
 

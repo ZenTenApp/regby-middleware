@@ -1,21 +1,23 @@
-# Checks on every pull request into main: typecheck and unit tests, and the
-# end-to-end run on mock relays (src/e2e/). The end-to-end report goes on the
-# pull request as one comment, updated in place on every push, with the full
-# report in the job summary and the `e2e-report` artifact.
+# Checks on every pull request into a deployed branch (main, staging,
+# staging-2): typecheck and unit tests, and the end-to-end run on mock relays
+# (src/e2e/). The end-to-end report goes on the pull request as one comment,
+# updated in place on every push, with the full report in the job summary and
+# the `e2e-report` artifact.
 #
-# A push to main runs the end-to-end alone: its report is the baseline the next
-# pull request compares its wire against ("Wire changes vs main").
+# A push to one of those branches runs the end-to-end alone: its report is the
+# baseline the next pull request into that branch compares its wire against
+# ("Wire changes vs <branch>").
 #
-# Both jobs are meant as required checks on main (Settings > Branches >
-# main > Require status checks): "Typecheck and unit tests" and
-# "End-to-end (mock relays)".
+# Both jobs are meant as required checks on each of those branches
+# (Settings > Branches > Require status checks): "Typecheck and unit tests"
+# and "End-to-end (mock relays)".
 name: Checks
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, staging, staging-2]
   push:
-    branches: [main]
+    branches: [main, staging, staging-2]
 
 permissions:
   contents: read
@@ -28,7 +30,7 @@ concurrency:
 jobs:
   test:
     name: Typecheck and unit tests
-    # On main, deploy.yml already runs them before deploying.
+    # On a push, deploy.yml already runs them before deploying.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -47,7 +49,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read # main's last report, the baseline
+      actions: read # the base branch's last report, the baseline
       pull-requests: write # the report comment
     env:
       GH_TOKEN: ${{ github.token }}
@@ -60,12 +62,14 @@ jobs:
           cache: npm
       - run: npm ci
 
-      - name: Fetch main's last report
+      - name: Fetch the base branch's last report
         if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
         run: |
           # None yet is fine, the report then says there is no baseline; so is
           # an error, e.g. GitHub not knowing this workflow before its first run.
-          run_id=$(gh run list --repo "$REPO" --workflow checks.yml --branch main --event push \
+          run_id=$(gh run list --repo "$REPO" --workflow checks.yml --branch "$BASE" --event push \
             --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty') || run_id=""
           if [ -n "$run_id" ]; then
             gh run download "$run_id" --repo "$REPO" --name e2e-report --dir baseline \
@@ -76,10 +80,12 @@ jobs:
         env:
           E2E_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
         run: |
-          # A pull request compares with main's report, absent or not; main itself with nothing.
+          # A pull request compares with its base branch's report, absent or
+          # not; a push to the branch itself with nothing.
           if [ "$EVENT" = pull_request ]; then
-            npm run e2e -- --report e2e-report --baseline baseline/e2e-report.json
+            npm run e2e -- --report e2e-report --baseline baseline/e2e-report.json --baseline-branch "$BASE"
           else
             npm run e2e -- --report e2e-report
           fi

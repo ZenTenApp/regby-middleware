@@ -153,12 +153,13 @@ ciphertext). Two runs of the same code give the same report, so
 
 ### In CI
 
-`.github/workflows/checks.yml` runs on every pull request into `main`:
-typecheck and unit tests, and the end-to-end on the mock relays. The report
-goes on the pull request as one comment, updated on every push, with "Wire
-changes vs `main`" against the report of `main`'s last push, and in full in
-the job summary and the `e2e-report` artifact. Both jobs are meant as
-required checks on `main`.
+`.github/workflows/checks.yml` runs on every pull request into a deployed
+branch (`main`, `staging`, `staging-2`): typecheck and unit tests, and the
+end-to-end on the mock relays. The report goes on the pull request as one
+comment, updated on every push, with "Wire changes vs `<branch>`" against the
+report of the base branch's last push, and in full in the job summary and the
+`e2e-report` artifact. Both jobs are meant as required checks on those
+branches.
 
 ### On the real relays (manual)
 

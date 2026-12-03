@@ -166,10 +166,10 @@ describe('renderMarkdown', () => {
     const { request, reply } = kind4Exchange();
     const checks: CheckResult[] = [{ section: 'S', label: 'l', ok: false, detail: '"x"' }];
     const r = report([...stored(request), ...stored(reply)], [request.id], checks);
-    const full = renderMarkdown(r, null);
+    const full = renderMarkdown(r, { branch: 'staging', report: null });
     assert.ok(full.startsWith(REPORT_MARKER));
     assert.match(full, /❌ 1 of 1 checks failed/);
-    assert.match(full, /No baseline/);
+    assert.match(full, /### Wire changes vs `staging`\n\nNo baseline: `staging` has no report yet\./);
     const short = renderMarkdown(r, undefined, 1_000);
     assert.doesNotMatch(short, /Wire changes/);
     assert.match(short, /1 more flows are in the `e2e-report` artifact/);
