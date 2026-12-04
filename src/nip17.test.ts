@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nip17, nip44, nip59 } from 'nostr-tools';
 import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey, type Event } from 'nostr-tools/pure';
-import { GIFT_WRAP_KIND, giftWrap, openGiftWrap } from './nip17.ts';
+import { GIFT_WRAP_KIND, giftWrap, giftWrapWithCopy, openGiftWrap, openSealed } from './nip17.ts';
 
 const BROKER_SK = generateSecretKey();
 const BROKER = getPublicKey(BROKER_SK);
@@ -49,6 +49,25 @@ test('a wrap opens to the message it carries, at its real time, from a one-time 
   assert.equal(rumor.content, 'hello');
   const { id, ...unsigned } = rumor;
   assert.equal(id, getEventHash(unsigned));
+});
+
+test('a reply is wrapped for its recipient and for the sender too, under separate one-time keys', () => {
+  const tags = [['p', SENDER], ['e', 'a'.repeat(64)], ['i', 'regby_code']];
+  const { wrap, copy } = giftWrapWithCopy({ created_at: NOW, tags, content: 'text' }, BROKER_SK, BROKER, SENDER, [
+    ['client', 'test'],
+  ]);
+  assert.deepEqual(wrap.tags, [['p', SENDER], ['client', 'test']]);
+  assert.deepEqual(copy.tags, [['p', BROKER], ['client', 'test']]);
+  assert.equal(copy.created_at, NOW);
+  assert.notEqual(copy.pubkey, wrap.pubkey);
+
+  const received = openGiftWrap(wrap, SENDER_SK, SENDER);
+  const kept = openSealed(copy, BROKER_SK);
+  assert.ok(received && kept);
+  assert.equal(kept.pubkey, BROKER, 'sealed and written by the broker');
+  assert.deepEqual(kept, received, 'the same message, id included');
+  // Back on the broker's own inbox it is no request: it names someone else.
+  assert.equal(openGiftWrap(copy, BROKER_SK, BROKER), null);
 });
 
 test('empty content travels as it is inside the wrap', () => {

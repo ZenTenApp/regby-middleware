@@ -108,19 +108,28 @@ export function unwrapLayers(wrap: Event, secretKey: Uint8Array): { seal: Event;
 }
 
 /**
- * Open a gift wrap addressed to `publicKey` and return its inner message, or
- * null for anything off: an oversized or undecryptable layer, a seal that is
- * not validly signed, an inner message that is not kind 14, was not written by
- * the seal's signer, or is addressed to anyone but `publicKey` alone. A group
- * message is dropped on purpose: its other recipients have seen it, the code
- * included.
+ * A gift wrap's inner message, or null for an oversized or undecryptable
+ * layer, a seal that is not validly signed, or an inner message that is not
+ * kind 14 or was not written by the seal's signer. Says nothing of whom it is
+ * addressed to: a sender copy names its recipient, not its holder.
  */
-export function openGiftWrap(wrap: Event, secretKey: Uint8Array, publicKey: string): Rumor | null {
+export function openSealed(wrap: Event, secretKey: Uint8Array): Rumor | null {
   const layers = unwrapLayers(wrap, secretKey);
   if (layers === null) return null;
   const { seal, rumor } = layers;
   if (seal.kind !== SEAL_KIND || !verifyEvent(seal)) return null;
   if (rumor.kind !== CHAT_KIND || rumor.pubkey !== seal.pubkey) return null;
+  return rumor;
+}
+
+/**
+ * `openSealed`, and addressed to `publicKey` alone: the inner message of a
+ * request to this key, or null. A group message is dropped on purpose: its
+ * other recipients have seen it, the code included.
+ */
+export function openGiftWrap(wrap: Event, secretKey: Uint8Array, publicKey: string): Rumor | null {
+  const rumor = openSealed(wrap, secretKey);
+  if (rumor === null) return null;
   const recipients = rumor.tags.filter((tag) => tag[0] === 'p');
   if (recipients.length !== 1 || recipients[0]?.[1] !== publicKey) return null;
   return rumor;
@@ -163,4 +172,23 @@ export function giftWrap(
   wrapTags: readonly string[][],
 ): VerifiedEvent {
   return sealAndWrap(rumorOf(template, senderPubkey), secretKey, recipientPubkey, wrapTags);
+}
+
+/**
+ * One kind 14 message wrapped twice, as NIP-17 asks of every sender: `wrap`
+ * for the recipient and `copy` for the sender's own key, each under its own
+ * one-time key. Both open to the same message, id included.
+ */
+export function giftWrapWithCopy(
+  template: RumorTemplate,
+  secretKey: Uint8Array,
+  senderPubkey: string,
+  recipientPubkey: string,
+  wrapTags: readonly string[][],
+): { wrap: VerifiedEvent; copy: VerifiedEvent } {
+  const rumor = rumorOf(template, senderPubkey);
+  return {
+    wrap: sealAndWrap(rumor, secretKey, recipientPubkey, wrapTags),
+    copy: sealAndWrap(rumor, secretKey, senderPubkey, wrapTags),
+  };
 }

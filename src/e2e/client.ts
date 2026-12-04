@@ -15,7 +15,7 @@ import {
   type VerifiedEvent,
 } from 'nostr-tools/pure';
 import WebSocket from 'ws';
-import { GIFT_WRAP_KIND, openGiftWrap, rumorOf, sealAndWrap } from '../nip17.ts';
+import { GIFT_WRAP_KIND, openGiftWrap, openSealed, rumorOf, sealAndWrap, type Rumor } from '../nip17.ts';
 import { EMPTY_CONTENT, REGBY_KIND, tagValue, type DmSpec } from '../protocol.ts';
 import { nowSeconds } from '../time.ts';
 
@@ -26,6 +26,8 @@ const CLIENT_TAG = ['client', 'regby-e2e'];
 const REQUEST_EXPIRY_SECONDS = 300;
 const AUTH_ATTEMPTS = 40;
 const AUTH_POLL_MS = 100;
+/** How long a relay gets to connect, or to serve what it has stored. */
+const RELAY_WAIT_MS = 6000;
 
 export const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -34,6 +36,8 @@ export interface BrokerMessage {
   spec: DmSpec;
   /** The relay event's id: the kind 4's, or the wrap's. */
   eventId: string;
+  /** The message's own id: the kind 4's, or the NIP-17 inner message's, which a sender copy shares. */
+  messageId: string;
   createdAt: number;
   tags: string[][];
   /** Plain text: decrypted kind 4 content, or the NIP-17 message's. */
@@ -48,10 +52,15 @@ export function tag(message: { tags: string[][] }, name: string): string | undef
 
 type OnAuth = (template: EventTemplate) => Promise<VerifiedEvent>;
 
+const authAs =
+  (secretKey: Uint8Array): OnAuth =>
+  (template) =>
+    Promise.resolve(finalizeEvent(template, secretKey));
+
 /** Log in to `url` as the key behind `onauth`. The relays send their challenge a
  *  beat after connecting, so poll until it lands; an open relay never sends one. */
 async function login(pool: SimplePool, url: string, onauth: OnAuth): Promise<void> {
-  const relay = await pool.ensureRelay(url, { connectionTimeout: 6000 });
+  const relay = await pool.ensureRelay(url, { connectionTimeout: RELAY_WAIT_MS });
   for (let attempt = 0; attempt < AUTH_ATTEMPTS; attempt++) {
     try {
       await relay.auth(onauth);
@@ -93,7 +102,7 @@ export class E2EClient {
     this.pubkey = getPublicKey(this.secretKey);
   }
 
-  private readonly onauth: OnAuth = (template) => Promise.resolve(finalizeEvent(template, this.secretKey));
+  private readonly onauth = authAs(this.secretKey);
 
   /** Log in to every relay that answers, then listen for the broker in both specs. */
   async start(): Promise<void> {
@@ -169,7 +178,7 @@ export class E2EClient {
         sub.close();
         resolve(found);
       };
-      const timer = setTimeout(done, 6000);
+      const timer = setTimeout(done, RELAY_WAIT_MS);
       const sub = this.pool.subscribeMany(
         this.relays,
         { ids: [id] },
@@ -215,6 +224,7 @@ export class E2EClient {
     this.keep({
       spec: 'nip04',
       eventId: event.id,
+      messageId: event.id,
       createdAt: event.created_at,
       tags: event.tags,
       content,
@@ -229,6 +239,7 @@ export class E2EClient {
     this.keep({
       spec: 'nip17',
       eventId: wrap.id,
+      messageId: message.id,
       createdAt: message.created_at,
       tags: message.tags,
       content: message.content,
@@ -240,6 +251,27 @@ export class E2EClient {
   private keep(message: BrokerMessage): void {
     if (this.received.some((m) => m.eventId === message.eventId)) return;
     this.received.push(message);
+  }
+}
+
+/**
+ * The messages the key behind `secretKey` wrapped for itself (NIP-17's sender
+ * copy), read as any NIP-17 client logged in as that key would: wraps
+ * addressed to it whose seal it signed and whose message it wrote.
+ */
+export async function senderCopies(relays: string[], secretKey: Uint8Array, since: number): Promise<Rumor[]> {
+  const pubkey = getPublicKey(secretKey);
+  const pool = new SimplePool();
+  const onauth = authAs(secretKey);
+  try {
+    await Promise.allSettled(relays.map((url) => login(pool, url, onauth)));
+    const wraps = await pool.querySync(relays, { kinds: [GIFT_WRAP_KIND], '#p': [pubkey], since }, { maxWait: RELAY_WAIT_MS });
+    return wraps.flatMap((wrap) => {
+      const message = openSealed(wrap, secretKey);
+      return message?.pubkey === pubkey ? [message] : [];
+    });
+  } finally {
+    pool.destroy();
   }
 }
 
@@ -256,7 +288,7 @@ export class Eavesdropper {
   constructor(private readonly relays: string[]) {}
 
   async start(targets: string[], broker: string): Promise<void> {
-    const onauth: OnAuth = (template) => Promise.resolve(finalizeEvent(template, this.secretKey));
+    const onauth = authAs(this.secretKey);
     await Promise.all(this.relays.map((url) => login(this.pool, url, onauth)));
     const since = nowSeconds() - 60;
     const keep = (event: Event) => this.seen.push(event);

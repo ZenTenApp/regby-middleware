@@ -314,7 +314,10 @@ function buildFlow(spec: FlowSpec, opened: Opened[], keys: KeyRing): WireFlow {
   const seen = new Map<string, number>();
   const events = members.map(({ o, intent, step }): WireEvent => {
     const from = nameOf(o.message.pubkey);
-    const to = o.message.tags.flatMap((t) => (t[0] === 'p' && t[1] !== undefined ? [nameOf(t[1])] : [])).join(', ');
+    const named = o.message.tags.flatMap((t) => (t[0] === 'p' && t[1] !== undefined ? [nameOf(t[1])] : [])).join(', ');
+    // NIP-17's sender copy: the same message, wrapped for its own author.
+    const copy = o.spec === 'nip17' && tagValue(o.stored.tags, 'p') === o.message.pubkey;
+    const to = copy ? `${from} (copy of the one to ${named})` : named;
     const base = `${step} ${intent} ${from} → ${to}`;
     const repeat = (seen.get(base) ?? 0) + 1;
     seen.set(base, repeat);

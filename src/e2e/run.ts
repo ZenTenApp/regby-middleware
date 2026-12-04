@@ -26,7 +26,7 @@ import { configureLogger, errorMessage } from '../logger.ts';
 import { CODE_TAG, DM_SPECS, fitsRelays, REGBY_CODE_RE, SPEC_LABEL, type DmSpec } from '../protocol.ts';
 import { ReGBYBroker } from '../server.ts';
 import { nowSeconds } from '../time.ts';
-import { delay, E2EClient, Eavesdropper, tag, type BrokerMessage } from './client.ts';
+import { delay, E2EClient, Eavesdropper, senderCopies, tag, type BrokerMessage } from './client.ts';
 import { MockRelay } from './mock-relay.ts';
 import {
   buildReport,
@@ -104,6 +104,8 @@ function flow(title: string, requests: (string | undefined)[], options: { note?:
 
 interface RunningBroker {
   pubkey: string;
+  /** Throwaway, held so the run can read what the broker wrapped for itself. */
+  secretKey: Uint8Array;
   audit: MemoryAudit;
   stop: () => Promise<void>;
 }
@@ -134,6 +136,7 @@ async function startBroker(overrides: Partial<Config> = {}): Promise<RunningBrok
   await delay(TIMING.warmupMs);
   return {
     pubkey: config.publicKey,
+    secretKey,
     audit,
     stop: async () => {
       await broker.stop();
@@ -219,6 +222,7 @@ async function everyPairing(broker: RunningBroker): Promise<Kept[]> {
     for (const customerSpec of DM_SPECS) {
       const pairing = `Merchant on ${SPEC_LABEL[merchantSpec]}, customer on ${SPEC_LABEL[customerSpec]}`;
       heading(pairing);
+      const startedAt = nowSeconds();
       const [merchant, customer] = await clients(broker, 'merchant', 'customer');
       const stranger = new Eavesdropper(RELAYS);
       await stranger.start([merchant.pubkey, customer.pubkey], broker.pubkey);
@@ -256,6 +260,22 @@ async function everyPairing(broker: RunningBroker): Promise<Kept[]> {
 
       await delay(1500);
       check('a logged-in stranger saw none of it', stranger.seen.length === 0, stranger.seen.map((e) => e.kind));
+      // NIP-17 has every sender wrap a copy for itself; the broker's land after
+      // each reply, addressed to its own key. Kind 4 replies get none.
+      const requests = [minted.request, request];
+      const copies = (await senderCopies(RELAYS, broker.secretKey, startedAt))
+        .filter((c) => requests.includes(tag(c, 'e') ?? ''))
+        .map((c) => c.id)
+        .sort();
+      const wrapped = [codeReply, reply, delivered]
+        .filter((m): m is BrokerMessage => m?.spec === 'nip17')
+        .map((m) => m.messageId)
+        .sort();
+      check(
+        'broker kept a copy of each NIP-17 reply, and only those',
+        JSON.stringify(copies) === JSON.stringify(wrapped),
+        { copies: copies.length, wrapped: wrapped.length },
+      );
       stranger.close();
       customer.close();
 

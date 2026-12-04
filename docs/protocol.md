@@ -97,6 +97,17 @@ NIP-17 in the broker (`src/nip17.ts`):
   included, is inside.
 - **No NIP-09 for wraps**: a wrap is signed by a one-time key, so the broker
   cannot delete it later; its `expiration` alone removes it.
+- **Sender copies**: NIP-17 has every sender wrap each message for itself
+  too. Clients do (regby-web does); their copies are addressed to themselves,
+  so the broker never receives them. The broker does the same for each NIP-17
+  reply (`giftWrapWithCopy`): the same inner message, sealed by the broker
+  and wrapped for its own key under a second one-time key, with the reply's
+  `expiration` and `client` tags. It is published once a relay accepts the
+  reply, best effort and not awaited. The copy comes back on the broker's own
+  subscription; the transport remembers each copy's id and drops it before it
+  reaches the unwrap budget. Store and audit stay the record; the copy is for
+  a NIP-17 client logged in as the broker. Kind 4 replies get no copy: NIP-04
+  has none.
 
 ### Intents
 

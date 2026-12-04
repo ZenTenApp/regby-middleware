@@ -109,6 +109,13 @@ In NIP-17:
 - The seal and the wrap MUST carry the message's own `created_at`, not a
   randomised earlier time as NIP-59 suggests: the broker reads only recent
   wraps, and a relay sees when each wrap arrives anyway.
+- Every sender also seals and wraps each message for its own pubkey, as
+  NIP-17 asks. A client SHOULD do so for each request, so the user's other
+  NIP-17 clients show it next to the broker's replies; that copy is
+  addressed to the sender, so the broker never sees it. The broker does so
+  for each NIP-17 reply, once the reply is out: same message, wrap tags
+  `p` (the broker), `expiration` and `client`. Clients MUST NOT expect it,
+  and the broker drops its own copies unread.
 - Content is plain text inside the message, so `""` needs no special case.
 
 Event 3 as NIP-17, from the outside in:
