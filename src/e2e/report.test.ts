@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { nip04 } from 'nostr-tools';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools/pure';
-import { giftWrap, rumorOf } from '../nip17.ts';
+import { giftWrap, openSealed } from '../nip17.ts';
 import type { StoredEvent } from './mock-relay.ts';
 import {
   buildReport,
@@ -119,7 +119,8 @@ describe('buildReport', () => {
     assert.equal(onlyFlow(report(stored(wrap), []).wire).events.length, 0, 'only the flow\'s own requests and replies');
 
     // A NIP-17 request's id is its inner message's, which replies name in `e`.
-    const { id } = rumorOf(message, MERCHANT);
+    const id = openSealed(wrap, brokerKey)?.id;
+    assert.ok(id);
     const [event] = onlyFlow(report(stored(wrap), [id]).wire).events;
     assert.ok(event);
     assert.equal(event.spec, 'nip17');

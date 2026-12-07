@@ -106,6 +106,10 @@ In NIP-17:
 - The `kind:1059` wrap is signed by a one-time key and holds the seal, NIP-44
   encrypted to the recipient. Its tags are `p` (the recipient), `expiration`
   and `client`.
+- The message SHOULD repeat its wrap's `expiration`: relays read it on the
+  wrap, but a client that keeps opened messages sees only the message. The
+  broker's messages always do. The seal carries no tags, as NIP-59 requires,
+  so not the `expiration` NIP-17 suggests for it.
 - The seal and the wrap MUST carry the message's own `created_at`, not a
   randomised earlier time as NIP-59 suggests: the broker reads only recent
   wraps, and a relay sees when each wrap arrives anyway.
@@ -145,7 +149,12 @@ Event 3 as NIP-17, from the outside in:
   "kind": 14,
   "pubkey": "<customer>",
   "created_at": 1750579230,
-  "tags": [["p", "<broker>"], ["i", "request_regby_content"], ["regby_code", "42891337"]],
+  "tags": [
+    ["p", "<broker>"],
+    ["i", "request_regby_content"],
+    ["regby_code", "42891337"],
+    ["expiration", "1750838370"]
+  ],
   "content": "",
   "id": "<event 3 id>"
 }
@@ -172,7 +181,8 @@ message inside a gift wrap; see [Envelopes](#envelopes).
   - `["client", <client name>]`
 
   Under NIP-17, `expiration` and `client` go on the wrap, where relays read
-  them, and `p` on both the wrap and the message.
+  them, and `p` on both the wrap and the message, which SHOULD repeat the
+  `expiration` too (see [Envelopes](#envelopes)).
 - Every broker reply MUST carry `["e", <id of the event it answers>]`. This is
   the only link between a request and its reply.
 
@@ -195,7 +205,7 @@ Under NIP-17 the sender is the seal's signer.
 
 | event | intent | sender to recipient | content |
 | --- | --- | --- | --- |
-| 1 | `request_regby_code` | merchant to broker | text whose largest reply fits the relays: up to 1053 ASCII characters, fewer with line breaks or quotes, see [Relays](#relays) |
+| 1 | `request_regby_code` | merchant to broker | text whose largest reply fits the relays: up to 1025 ASCII characters, fewer with line breaks or quotes, see [Relays](#relays) |
 | 2 | `regby_code` | broker to merchant | text, exactly as sent in event 1 |
 | 3 | `request_regby_content` | customer to broker | `""` |
 | 4 | `regby_content` | broker to customer | text, exactly as sent in event 1 |
@@ -221,8 +231,8 @@ intent before clients support it.
 
 Content is shown decrypted. Pubkeys are shortened. The examples use the
 NIP-04 envelope; under NIP-17 the same tags and content sit in the `kind:14`
-message, with `expiration` and `client` moved to the wrap (see
-[Envelopes](#envelopes)).
+message, with `expiration` and `client` on the wrap and `expiration` repeated
+on the message (see [Envelopes](#envelopes)).
 
 Event 1, merchant to broker:
 
@@ -519,7 +529,7 @@ message about the same exchange works the same way.
 | when | whenever the customer's application has something to send about the exchange, for example once a payment confirms |
 | envelope | NIP-17: a `kind:14` message in a gift wrap, as in [Envelopes](#envelopes) |
 | content | defined by the application, for example a `defifrom://` confirmation. ReGBY does not read or change it. |
-| tags | on the message: `p` (the merchant) and `["regby_code", <code>]`. On the wrap: `p`, `expiration`, `client`. |
+| tags | on the message: `p` (the merchant), `["regby_code", <code>]` and `expiration`. On the wrap: `p`, `expiration`, `client`. |
 
 It carries no `i` tag: it is not addressed to the broker and is not a ReGBY
 intent.
@@ -544,7 +554,8 @@ Example, a payment confirmation (the message inside the wrap):
   "created_at": 1750579290,
   "tags": [
     ["p", "<merchant>"],
-    ["regby_code", "42891337"]
+    ["regby_code", "42891337"],
+    ["expiration", "1750838490"]
   ],
   "content": "defifrom://base/0x075e…&amount=EURC:1.00&order_id=9f2c…&tx=0xb9f9…&nostr=npub1…"
 }
@@ -620,7 +631,7 @@ which a one-time key never is, so NIP-17 travels on dm1 and dm2 (probed
 
 **Text limit.** The 4096 bytes bound the text through its largest reply,
 event 5 as a NIP-17 wrap: encrypted twice and padded in steps by NIP-44, it
-is over 4096 bytes past 1053 ASCII characters of text. The text counts as
+is over 4096 bytes past 1025 ASCII characters of text. The text counts as
 it is written in JSON, in bytes, so a line break, quote or backslash takes
 two and other scripts' characters two to four: such texts reach it sooner. A code is minted before anyone
 knows the customer's envelope, and a reply too big for the relays would be

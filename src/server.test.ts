@@ -490,12 +490,12 @@ test('past the unwrap budget a wrap is dropped unopened', async () => {
 
 test('a text too long for the relays gets no code: its reply could never be delivered', async () => {
   await withBroker(async (transport, audit) => {
-    await transport.inbound('1', MERCHANT, 'request_regby_code', 'x'.repeat(1054), [], 'nip17');
-    await transport.inbound('2', MERCHANT, 'request_regby_code', 'x'.repeat(1054));
+    await transport.inbound('1', MERCHANT, 'request_regby_code', 'x'.repeat(1026), [], 'nip17');
+    await transport.inbound('2', MERCHANT, 'request_regby_code', 'x'.repeat(1026));
     // Length, not deepEqual: asserting `[]` would narrow the list to never[].
     assert.equal(transport.sent.length, 0);
     assert.equal(audit.entries.length, 0);
-    await transport.inbound('3', MERCHANT, 'request_regby_code', 'x'.repeat(1053));
+    await transport.inbound('3', MERCHANT, 'request_regby_code', 'x'.repeat(1025));
     assert.equal(transport.sent.at(-1)?.intent, 'regby_code');
   });
 });

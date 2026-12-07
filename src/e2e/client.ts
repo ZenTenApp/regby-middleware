@@ -152,7 +152,9 @@ export class E2EClient {
       return event.id;
     }
     const recipients = (options.extraRecipients ?? []).map((p) => ['p', p]);
-    const rumor = rumorOf({ created_at: createdAt, tags: [...head, ...recipients, ...extraTags], content }, this.pubkey);
+    // The wrap's expiration repeated inside, as `giftWrap` and regby-web do.
+    const tags = [...head, ...recipients, ...extraTags, expiration];
+    const rumor = rumorOf({ created_at: createdAt, tags, content }, this.pubkey);
     await this.publish(sealAndWrap(rumor, this.secretKey, this.broker, [expiration, CLIENT_TAG]));
     return rumor.id;
   }

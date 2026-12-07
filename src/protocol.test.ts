@@ -63,10 +63,10 @@ test('parseCodeRequest carries any text, verbatim', () => {
 });
 
 test('parseCodeRequest: a text is carried while its largest reply fits the relays, past that dropped', () => {
-  // 1053 ASCII characters is the last length before NIP-44 padding takes the
+  // 1025 ASCII characters is the last length before NIP-44 padding takes the
   // wrapped regby_content_delivered past the relays' 4096 bytes.
-  assert.equal(parseCodeRequest('x'.repeat(1053)).ok, true);
-  assert.deepEqual(parseCodeRequest('x'.repeat(1054)), { ok: false, reason: 'too-long' });
+  assert.equal(parseCodeRequest('x'.repeat(1025)).ok, true);
+  assert.deepEqual(parseCodeRequest('x'.repeat(1026)), { ok: false, reason: 'too-long' });
   // Bytes, not characters: 300 emoji are 600 UTF-16 units but 1200 bytes.
   assert.deepEqual(parseCodeRequest('😀'.repeat(300)), { ok: false, reason: 'too-long' });
   // JSON bytes, not characters: a line break is written `\n`, so 1000

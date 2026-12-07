@@ -102,7 +102,7 @@ These did not exist when the middleware judged content.
 The DM relays refuse an event whose JSON is over 4096 bytes. The broker
 limits a text by its largest reply, `regby_content_delivered` as a NIP-17
 wrap, because the customer may be on NIP-17 even when this app is not: that
-allows 1053 ASCII characters, fewer with line breaks, quotes or backslashes
+allows 1025 ASCII characters, fewer with line breaks, quotes or backslashes
 (two bytes each once written as JSON) or non-ASCII text, whose characters
 take more bytes. A longer text gets no code and no reply. The POS should keep its
 text under that before minting ([protocol.md, Dedicated relays](protocol.md#dedicated-relays));

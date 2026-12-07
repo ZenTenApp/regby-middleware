@@ -163,7 +163,22 @@ export function sealAndWrap(
   );
 }
 
-/** Seal and wrap a kind 14 message from `secretKey` (whose public key is `senderPubkey`) to `recipientPubkey`. */
+/**
+ * The kind 14 for `template`, with its wraps' NIP-40 expiration on it too.
+ * Relays read it on the wrap; a client that keeps opened messages, a sender
+ * copy included, sees only the message. The seal stays bare: NIP-59 wants its
+ * tags empty, which outweighs NIP-17's suggestion to repeat it there.
+ */
+function expiringRumor(template: RumorTemplate, author: string, wrapTags: readonly string[][]): Rumor {
+  const expiration = wrapTags.filter((tag) => tag[0] === 'expiration');
+  return rumorOf({ ...template, tags: [...template.tags, ...expiration] }, author);
+}
+
+/**
+ * Seal and wrap a kind 14 message from `secretKey` (whose public key is
+ * `senderPubkey`) to `recipientPubkey`. The message also carries `wrapTags`'
+ * expiration.
+ */
 export function giftWrap(
   template: RumorTemplate,
   secretKey: Uint8Array,
@@ -171,13 +186,13 @@ export function giftWrap(
   recipientPubkey: string,
   wrapTags: readonly string[][],
 ): VerifiedEvent {
-  return sealAndWrap(rumorOf(template, senderPubkey), secretKey, recipientPubkey, wrapTags);
+  return sealAndWrap(expiringRumor(template, senderPubkey, wrapTags), secretKey, recipientPubkey, wrapTags);
 }
 
 /**
  * One kind 14 message wrapped twice, as NIP-17 asks of every sender: `wrap`
  * for the recipient and `copy` for the sender's own key, each under its own
- * one-time key. Both open to the same message, id included.
+ * one-time key. Both open to the same message, id and expiration included.
  */
 export function giftWrapWithCopy(
   template: RumorTemplate,
@@ -186,7 +201,7 @@ export function giftWrapWithCopy(
   recipientPubkey: string,
   wrapTags: readonly string[][],
 ): { wrap: VerifiedEvent; copy: VerifiedEvent } {
-  const rumor = rumorOf(template, senderPubkey);
+  const rumor = expiringRumor(template, senderPubkey, wrapTags);
   return {
     wrap: sealAndWrap(rumor, secretKey, recipientPubkey, wrapTags),
     copy: sealAndWrap(rumor, secretKey, senderPubkey, wrapTags),

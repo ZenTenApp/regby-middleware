@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nip17, nip44, nip59 } from 'nostr-tools';
 import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey, type Event } from 'nostr-tools/pure';
-import { GIFT_WRAP_KIND, giftWrap, giftWrapWithCopy, openGiftWrap, openSealed } from './nip17.ts';
+import { GIFT_WRAP_KIND, giftWrap, giftWrapWithCopy, openGiftWrap, openSealed, unwrapLayers } from './nip17.ts';
 
 const BROKER_SK = generateSecretKey();
 const BROKER = getPublicKey(BROKER_SK);
@@ -68,6 +68,19 @@ test('a reply is wrapped for its recipient and for the sender too, under separat
   assert.deepEqual(kept, received, 'the same message, id included');
   // Back on the broker's own inbox it is no request: it names someone else.
   assert.equal(openGiftWrap(copy, BROKER_SK, BROKER), null);
+});
+
+test("the message repeats its wrap's expiration, for copy and recipient alike; the seal stays bare", () => {
+  const expiration = ['expiration', String(NOW + 60)];
+  const tags = [['p', SENDER], ['e', 'a'.repeat(64)], ['i', 'regby_code']];
+  const { wrap, copy } = giftWrapWithCopy({ created_at: NOW, tags, content: '' }, BROKER_SK, BROKER, SENDER, [
+    expiration,
+    ['client', 'test'],
+  ]);
+  assert.deepEqual(wrap.tags, [['p', SENDER], expiration, ['client', 'test']]);
+  assert.deepEqual(openGiftWrap(wrap, SENDER_SK, SENDER)?.tags, [...tags, expiration]);
+  assert.deepEqual(openSealed(copy, BROKER_SK)?.tags, [...tags, expiration]);
+  assert.deepEqual(unwrapLayers(wrap, SENDER_SK)?.seal.tags, [], 'NIP-59: a seal carries no tags');
 });
 
 test('empty content travels as it is inside the wrap', () => {

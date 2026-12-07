@@ -26,7 +26,7 @@ request: a NIP-04 **kind 4**, or a NIP-17 **gift wrap** (see
 NIP-17 it is the kind 14 message inside the wrap.
 
 - **Content** is the merchant's raw text, no JSON wrapper, empty included, up
-  to what fits the relays: 1053 ASCII characters, fewer with line breaks or
+  to what fits the relays: 1025 ASCII characters, fewer with line breaks or
   quotes (see [Dedicated relays](#dedicated-relays)). It is never the code. The redeem request and
   every failure carry `""`.
 - **Empty content is never encrypted**, in either direction. A failure reply,
@@ -97,6 +97,12 @@ NIP-17 in the broker (`src/nip17.ts`):
   included, is inside.
 - **No NIP-09 for wraps**: a wrap is signed by a one-time key, so the broker
   cannot delete it later; its `expiration` alone removes it.
+- **Expiration inside too**: every message the broker wraps repeats its
+  wrap's `expiration` (`giftWrap`, `giftWrapWithCopy`), so a client that keeps
+  opened messages, the broker's own copy included, knows when to drop them.
+  Relays read only the wrap's. The seal stays bare: NIP-59 wants its tags
+  empty, which outweighs NIP-17's suggestion to repeat it there. The tag
+  counts toward `fitsRelays`, which measures through the same `giftWrap`.
 - **Sender copies**: NIP-17 has every sender wrap each message for itself
   too. Clients do (regby-web does); their copies are addressed to themselves,
   so the broker never receives them. The broker does the same for each NIP-17
@@ -300,8 +306,8 @@ tag, cap NIP-40 expiration at 72 h, and refuse an event whose JSON is over
 
 **Text limit.** The 4096 bytes are what bounds a text, through its largest
 reply: `regby_content_delivered` as a NIP-17 wrap is encrypted twice and
-padded in steps by NIP-44, so it passes 4096 bytes at 1054 ASCII characters
-(3979 bytes at 1053, 4663 at 1054). What counts is the text's length as
+padded in steps by NIP-44, so it passes 4096 bytes at 1026 ASCII characters
+(3979 bytes at 1025, 4663 at 1026). What counts is the text's length as
 JSON, in bytes: a line break, quote or backslash takes two, a non-ASCII
 character two to four, so such texts reach the limit sooner. A code is
 minted before the customer's spec is known, and a reply refused for its size
@@ -358,7 +364,7 @@ or changing a relay.
 
 - dm3 refuses NIP-17 wraps (see [Dedicated relays](#dedicated-relays)), so a
   NIP-17 message has two relays, not three.
-- Texts are limited to what fits one relay event once wrapped, 1053 ASCII
+- Texts are limited to what fits one relay event once wrapped, 1025 ASCII
   characters (fewer with line breaks, quotes or non-ASCII text), for NIP-04
   merchants too. Longer ones need the relays' size cap
   raised.
