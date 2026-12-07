@@ -14,7 +14,8 @@
     "start:audit-sink": "node dist/audit-sink/index.js",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test 'src/**/*.test.ts'"
+    "test": "node --import tsx --test 'src/**/*.test.ts'",
+    "e2e": "node --import tsx src/e2e/run.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

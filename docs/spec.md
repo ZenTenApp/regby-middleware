@@ -11,9 +11,11 @@ eight-digit one-time code. A *broker*, a service with its own Nostr key, stores
 the text and releases it to the first customer who sends the code. Both users
 then learn each other's public key.
 
-All messages are [NIP-04](https://github.com/nostr-protocol/nips/blob/master/04.md)
-encrypted direct messages (`kind:4`). The broker does not interpret the text.
-The usual payload is a `defito://` payment request.
+All messages are encrypted direct messages, either
+[NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) (recommended)
+or [NIP-04](https://github.com/nostr-protocol/nips/blob/master/04.md); see
+[Envelopes](#envelopes). The broker does not interpret the text. The usual
+payload is a `defito://` payment request.
 
 ## Terms
 
@@ -74,23 +76,113 @@ Events 1 to 5 are the protocol: they go through the broker and the broker
 enforces them. Event 6 is a message between the two users that ReGBY only
 tags; the broker never sees it.
 
+## Envelopes
+
+Every ReGBY message travels in one of two envelopes:
+
+| envelope | what relays store | status |
+| --- | --- | --- |
+| NIP-17 | a `kind:1059` gift wrap, around a `kind:13` seal, around a `kind:14` message | recommended |
+| NIP-04 | a `kind:4` event | supported, for existing clients |
+
+Clients SHOULD use NIP-17, the newer standard: relays then see only who a
+message is for, not who sent it, its intent, the code or who was paired with
+whom. A client picks the envelope per request. The broker accepts both and
+answers each request in the envelope it came in (see
+[Broker behavior](#broker-behavior)), so a merchant and a customer never need
+to use the same one. The envelope never changes what happens to a request,
+only how the answer travels.
+
+In NIP-17:
+
+- The `kind:14` message is the ReGBY event: the tags and content of
+  [Event format](#event-format) and [Intents](#intents), unsigned. Its id (the
+  NIP-01 hash) is the id other events name in their `e` tag.
+- It MUST carry exactly one `p` tag, its recipient. The broker drops a message
+  addressed to more than one pubkey: the others would have seen the code.
+- The `kind:13` seal is signed by the sender and holds the message, NIP-44
+  encrypted to the recipient. A receiver MUST verify the seal's signature and
+  MUST drop the message unless its `pubkey` is the seal's signer.
+- The `kind:1059` wrap is signed by a one-time key and holds the seal, NIP-44
+  encrypted to the recipient. Its tags are `p` (the recipient), `expiration`
+  and `client`.
+- The message SHOULD repeat its wrap's `expiration`: relays read it on the
+  wrap, but a client that keeps opened messages sees only the message. The
+  broker's messages always do. The seal carries no tags, as NIP-59 requires,
+  so not the `expiration` NIP-17 suggests for it.
+- The seal and the wrap MUST carry the message's own `created_at`, not a
+  randomised earlier time as NIP-59 suggests: the broker reads only recent
+  wraps, and a relay sees when each wrap arrives anyway.
+- Every sender also seals and wraps each message for its own pubkey, as
+  NIP-17 asks. A client SHOULD do so for each request, so the user's other
+  NIP-17 clients show it next to the broker's replies; that copy is
+  addressed to the sender, so the broker never sees it. The broker does so
+  for each NIP-17 reply, once the reply is out: same message, wrap tags
+  `p` (the broker), `expiration` and `client`. Clients MUST NOT expect it,
+  and the broker drops its own copies unread.
+- Content is plain text inside the message, so `""` needs no special case.
+
+Event 3 as NIP-17, from the outside in:
+
+```json
+{
+  "kind": 1059,
+  "pubkey": "<one-time key>",
+  "created_at": 1750579230,
+  "tags": [["p", "<broker>"], ["expiration", "1750838370"], ["client", "<customer client>"]],
+  "content": "<NIP-44 ciphertext of the seal>"
+}
+```
+
+```json
+{
+  "kind": 13,
+  "pubkey": "<customer>",
+  "created_at": 1750579230,
+  "tags": [],
+  "content": "<NIP-44 ciphertext of the message>"
+}
+```
+
+```json
+{
+  "kind": 14,
+  "pubkey": "<customer>",
+  "created_at": 1750579230,
+  "tags": [
+    ["p", "<broker>"],
+    ["i", "request_regby_content"],
+    ["regby_code", "42891337"],
+    ["expiration", "1750838370"]
+  ],
+  "content": "",
+  "id": "<event 3 id>"
+}
+```
+
 ## Event format
 
 This section applies to events 1 to 5. Event 6 is defined in
 [Event 6](#event-6).
 
-All are `kind:4` events.
+Under NIP-04 each is a `kind:4` event. Under NIP-17 each is a `kind:14`
+message inside a gift wrap; see [Envelopes](#envelopes).
 
-- `content` is the NIP-04 ciphertext of the raw text, with no JSON wrapper. It
-  is never the code: the code travels only in the `regby_code` tag.
-- An empty value is sent as `""`, not encrypted. A receiver MUST check for
-  `""` before decrypting.
+- `content` is the raw text, with no JSON wrapper: NIP-04 ciphertext of it, or
+  plain text inside a NIP-17 message. It is never the code: the code travels
+  only in the `regby_code` tag.
+- Under NIP-04 an empty value is sent as `""`, not encrypted. A receiver MUST
+  check for `""` before decrypting.
 - Each event MUST carry:
   - `["p", <recipient pubkey>]`
   - `["i", <intent>]`
   - `["expiration", <unix seconds>]` ([NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md)),
     at most 72 hours after `created_at`
   - `["client", <client name>]`
+
+  Under NIP-17, `expiration` and `client` go on the wrap, where relays read
+  them, and `p` on both the wrap and the message, which SHOULD repeat the
+  `expiration` too (see [Envelopes](#envelopes)).
 - Every broker reply MUST carry `["e", <id of the event it answers>]`. This is
   the only link between a request and its reply.
 
@@ -102,17 +194,18 @@ ReGBY-specific tags:
 | `from` | merchant pubkey | event 4 |
 | `to` | customer pubkey | event 5 |
 
-Pubkeys are 32-byte lowercase hex. All tags are plaintext; see
-[Relays](#relays).
+Pubkeys are 32-byte lowercase hex. Under NIP-04 all tags are readable by
+relays; see [Relays](#relays). Under NIP-17 only the wrap's are.
 
 NIP-04 does not authenticate the sender. A receiver MUST verify the event
 signature and MUST NOT treat a successful decrypt as proof of who sent it.
+Under NIP-17 the sender is the seal's signer.
 
 ## Intents
 
 | event | intent | sender to recipient | content |
 | --- | --- | --- | --- |
-| 1 | `request_regby_code` | merchant to broker | text, 0 to 4096 characters |
+| 1 | `request_regby_code` | merchant to broker | text whose largest reply fits the relays: up to 1025 ASCII characters, fewer with line breaks or quotes, see [Relays](#relays) |
 | 2 | `regby_code` | broker to merchant | text, exactly as sent in event 1 |
 | 3 | `request_regby_content` | customer to broker | `""` |
 | 4 | `regby_content` | broker to customer | text, exactly as sent in event 1 |
@@ -136,7 +229,10 @@ intent before clients support it.
 
 ## Examples
 
-Content is shown decrypted. Pubkeys are shortened.
+Content is shown decrypted. Pubkeys are shortened. The examples use the
+NIP-04 envelope; under NIP-17 the same tags and content sit in the `kind:14`
+message, with `expiration` and `client` on the wrap and `expiration` repeated
+on the message (see [Envelopes](#envelopes)).
 
 Event 1, merchant to broker:
 
@@ -336,15 +432,23 @@ about the conflict; the merchant tells them in person.
 The broker:
 
 - MUST subscribe to `kind:4` events with `#p` set to its own pubkey and `#i`
-  set to `request_regby_code` and `request_regby_content`.
-- MUST drop, without replying, an event 1 whose text is over 4096 characters
-  or contains binary data (U+FFFD, NUL, or a control character other than tab,
+  set to `request_regby_code` and `request_regby_content`, and to `kind:1059`
+  events with `#p` set to its own pubkey.
+- MUST answer each request in the envelope it came in, and MUST send event 5
+  and every `regby_conflict` in the envelope of the merchant's event 1,
+  whatever envelope the customers use.
+- MUST open a NIP-17 request as [Envelopes](#envelopes) says, dropping it
+  without a reply if any check fails, and SHOULD cap how many gift wraps it
+  opens per second: a wrap's sender is unknown until it is opened, so no
+  per-sender limit can act first.
+- MUST drop, without replying, an event 1 whose text is too long for its
+  largest reply to fit the relays (see [Relays](#relays)) or contains binary data (U+FFFD, NUL, or a control character other than tab,
   line feed, vertical tab, form feed and carriage return).
 - MUST read the code of event 3 from its first `regby_code` tag, and MUST
   drop, without replying, an event 3 whose tag is missing or not eight digits
   after trimming. It MUST ignore the content of event 3 and need not decrypt it.
-- MUST set `from` on event 4 to the pubkey that signed event 1, never to
-  anything named inside the text.
+- MUST set `from` on event 4 to the pubkey that signed event 1 (under
+  NIP-17, its seal), never to anything named inside the text.
 - MUST send event 5 after a successful event 4, even if no relay accepted
   event 4, and `regby_code_already_redeemed` to every other customer and a
   `regby_conflict` to the merchant as in
@@ -358,16 +462,26 @@ The broker:
 
 ## Client behavior
 
+All clients:
+
+- SHOULD send their requests as NIP-17, and MUST read the broker's replies in
+  the envelope they sent the request in.
+- Under NIP-04, MUST subscribe to `kind:4` with `#e` set to the request's id
+  and `authors` set to the broker, before publishing it. Under NIP-17 a wrap
+  shows neither, so they MUST subscribe to `kind:1059` with `#p` set to their
+  own pubkey and accept a message only if its seal is signed by the broker and
+  its `e` tag names their request.
+
 Merchant clients:
 
-- MUST subscribe to `#e` with the id of event 1, `authors` set to the broker,
-  before publishing event 1.
+- MUST start listening for replies, as above, before publishing event 1.
 - MUST read the code from the `regby_code` tag of event 2, not its content.
 - SHOULD show the code with a one-minute countdown from their own event 1
   `created_at`.
 - MUST recognise event 5 and `regby_conflict` by their `e` tag naming their
-  event 1. Event 5 names the customer who received the text; each conflict
-  stands for one more customer who was refused, unnamed.
+  event 1. They arrive in the envelope of event 1. Event 5 names the customer
+  who received the text; each conflict stands for one more customer who was
+  refused, unnamed.
 - MUST show a prominent warning on any `regby_conflict`: more than one pubkey
   typed the code, and the one named in event 5 may not be the customer in
   front of them.
@@ -377,8 +491,8 @@ Merchant clients:
 Customer clients:
 
 - MUST send the code as the `regby_code` tag on event 3, with content `""`.
-- MUST accept a reply only if it is signed by the broker and its `e` tag names
-  their event 3.
+- MUST accept a reply only if it is signed by the broker (under NIP-17, its
+  seal) and its `e` tag names their event 3.
 - MAY send event 3 again for the same code while it is under 1 minute old, for
   example after a lost reply, and get event 4 again.
 - On `regby_code_already_redeemed`, SHOULD tell the user someone else
@@ -413,12 +527,16 @@ message about the same exchange works the same way.
 | recipient | the merchant, that is the `from` of event 4 |
 | route | directly, on relays both users read. Not through the broker. |
 | when | whenever the customer's application has something to send about the exchange, for example once a payment confirms |
-| kind | `4`, NIP-04, like events 1 to 5 |
+| envelope | NIP-17: a `kind:14` message in a gift wrap, as in [Envelopes](#envelopes) |
 | content | defined by the application, for example a `defifrom://` confirmation. ReGBY does not read or change it. |
-| tags | `p` (the merchant), `expiration`, `client`, and `["regby_code", <code>]` |
+| tags | on the message: `p` (the merchant), `["regby_code", <code>]` and `expiration`. On the wrap: `p`, `expiration`, `client`. |
 
 It carries no `i` tag: it is not addressed to the broker and is not a ReGBY
 intent.
+
+The customer cannot tell which envelope the merchant used for event 1: that
+went only between merchant and broker. So event 6 has one envelope, NIP-17,
+and merchant clients MUST read NIP-17 direct messages to receive it.
 
 **Why the tag.** Before the match the merchant had never seen the customer's
 pubkey, so without the tag event 6 looks like a message from a stranger. Many
@@ -427,18 +545,17 @@ merchant serving the same customer twice cannot tell which exchange a message
 is about. The tag names the exchange; the merchant checks it against the
 [match record](#match-records) it saved on event 5.
 
-Example, a payment confirmation:
+Example, a payment confirmation (the message inside the wrap):
 
 ```json
 {
-  "kind": 4,
+  "kind": 14,
   "pubkey": "<customer>",
   "created_at": 1750579290,
   "tags": [
     ["p", "<merchant>"],
-    ["expiration", "1750838490"],
-    ["client", "<customer client>"],
-    ["regby_code", "42891337"]
+    ["regby_code", "42891337"],
+    ["expiration", "1750838490"]
   ],
   "content": "defifrom://base/0x075e…&amount=EURC:1.00&order_id=9f2c…&tx=0xb9f9…&nostr=npub1…"
 }
@@ -492,28 +609,45 @@ Both MUST match, so copying someone else's code gains nothing.
 
 ## Relays
 
-ReGBY tags, including live codes, are plaintext. Relays carrying ReGBY events
-MUST:
+Under NIP-04, ReGBY tags, including live codes, are readable by relays.
+Relays carrying ReGBY events MUST:
 
 - serve a `kind:4` event only to its author and its `p` recipient, after
   [NIP-42](https://github.com/nostr-protocol/nips/blob/master/42.md)
   authentication;
+- serve a `kind:1059` gift wrap only to its `p` recipient, after NIP-42
+  authentication (its author is a one-time key);
 - honour NIP-40 expiration.
 
-On a relay without the first rule, anyone could read the code from event 2
-and redeem it before the customer. A broker MUST NOT use such a relay.
+On a relay without the first rule, anyone could read the code from a NIP-04
+event 2 and redeem it before the customer. A broker MUST NOT use such a relay.
 
 The reference relays are `wss://dm1.zentext.me`, `wss://dm2.nostr.box` and
-`wss://dm3.npub.cx`. They accept only `kind:4`, require a `client` tag, cap
-`expiration` at 72 hours and cap the encrypted content at 4 KB, which is about
-3000 ASCII characters of text.
+`wss://dm3.npub.cx`. They require a `client` tag, cap `expiration` at 72
+hours, and refuse an event whose JSON is over 4096 bytes. dm1 and dm2 take
+`kind:1059`; dm3 takes it only from a client logged in as the wrap's author,
+which a one-time key never is, so NIP-17 travels on dm1 and dm2 (probed
+2026-11-29).
+
+**Text limit.** The 4096 bytes bound the text through its largest reply,
+event 5 as a NIP-17 wrap: encrypted twice and padded in steps by NIP-44, it
+is over 4096 bytes past 1025 ASCII characters of text. The text counts as
+it is written in JSON, in bytes, so a line break, quote or backslash takes
+two and other scripts' characters two to four: such texts reach it sooner. A code is minted before anyone
+knows the customer's envelope, and a reply too big for the relays would be
+refused after the code is spent, so the limit holds for every event 1, NIP-04
+included: the broker drops, without replying, a text whose wrapped event 5
+would not fit. Clients SHOULD run the same check before sending.
 
 ## Security considerations
 
 - **The broker sees the text.** It stores the plaintext until the code ages
   out, so a compromised broker could serve different text. Recipients MUST
   validate it.
-- **Relay operators see the tags**, including which pubkeys exchanged a code.
+- **Under NIP-04 relay operators see the tags**, including which pubkeys
+  exchanged a code. Under NIP-17 they see only each wrap's recipient, its size
+  and when it arrived. Either way the broker sees everything: it is the
+  middleman.
 - **Codes are guessable in principle.** There are 10^8 codes, each valid for
   one minute; rate limits and blocking repeat guessers keep guessing
   impractical.
@@ -530,5 +664,6 @@ The reference relays are `wss://dm1.zentext.me`, `wss://dm2.nostr.box` and
   `regby_code_expired`, not a conflict, and neither side is warned. The
   merchant still has the pubkey in event 5, and starts over if the customer in
   front of them says they did not get the text.
-- **Event 6 reveals the link.** Its tag shows that a message belongs to a
-  ReGBY exchange. The code is already spent and cannot be redeemed again.
+- **Event 6 carries the link.** Its tag shows that a message belongs to a
+  ReGBY exchange; inside the NIP-17 wrap only the merchant reads it. The code
+  is already spent and cannot be redeemed again.

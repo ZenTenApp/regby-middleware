@@ -8,6 +8,7 @@ import { hexToBytes } from 'nostr-tools/utils';
 import { CODE_REUSE_SECONDS } from './store.ts';
 import { intEnv, optional, required } from './env.ts';
 import { loadAuditToken } from './audit.ts';
+import { RELAY_MAX_EXPIRY_SECONDS } from './protocol.ts';
 import type { AuditConfig } from './audit-sender.ts';
 
 export interface Config {
@@ -43,6 +44,10 @@ export interface Config {
    * blacklisted as a code-guesser (expired / redeemed don't count - a real
    * customer is late with a real code). */
   redeemFailMax: number;
+  /** Global (all-sender) cap on NIP-17 gift wraps opened per second. A wrap
+   * names its sender only inside, after two decrypts, so no per-sender limit
+   * can act before that work: past the cap, wraps are dropped unopened. */
+  unwrapRateMax: number;
   storeMax: number;
   /** How long a code guesser stays blacklisted (seconds). */
   blacklistSeconds: number;
@@ -83,14 +88,6 @@ function loadAuditConfig(): AuditConfig | null {
 }
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
-
-/**
- * Hard ceiling the dedicated ReGBY DM relays (`REGBY_RELAYS`) put on NIP-40
- * expiration: they drop any event stamped further out than 72h. Every
- * reply we publish carries `eventExpirySeconds`, so a value above this would
- * silently get every reply bounced. Fail loud at boot instead.
- */
-const REGBY_RELAY_MAX_EXPIRY_SECONDS = 72 * 60 * 60;
 
 /** Decode a 64-char hex private key to raw secret bytes. */
 function parseSecretKey(value: string): Uint8Array {
@@ -161,10 +158,12 @@ export function loadConfig(): Config {
   // Default is the relays' full 72h window less a one-minute clock-skew margin:
   // they compare the stamp against THEIR clock, so an exact-72h stamp bounces
   // on a host running even a second fast. Mirrors the app's `RELAY_EXPIRY_MS`.
-  const eventExpirySeconds = intEnv('REGBY_EVENT_EXPIRY_SECONDS', REGBY_RELAY_MAX_EXPIRY_SECONDS - 60);
-  if (eventExpirySeconds > REGBY_RELAY_MAX_EXPIRY_SECONDS) {
+  // Every reply carries `eventExpirySeconds`, so a value past the relays' cap
+  // would get every reply bounced: fail loud at boot instead.
+  const eventExpirySeconds = intEnv('REGBY_EVENT_EXPIRY_SECONDS', RELAY_MAX_EXPIRY_SECONDS - 60);
+  if (eventExpirySeconds > RELAY_MAX_EXPIRY_SECONDS) {
     throw new Error(
-      `REGBY_EVENT_EXPIRY_SECONDS (${eventExpirySeconds}) exceeds the DM relay max (${REGBY_RELAY_MAX_EXPIRY_SECONDS} = 72h)`,
+      `REGBY_EVENT_EXPIRY_SECONDS (${eventExpirySeconds}) exceeds the DM relay max (${RELAY_MAX_EXPIRY_SECONDS} = 72h)`,
     );
   }
 
@@ -184,6 +183,7 @@ export function loadConfig(): Config {
     mintRateMax,
     mintRateWindowSeconds,
     redeemFailMax: intEnv('REGBY_REDEEM_FAIL_MAX', 10),
+    unwrapRateMax: intEnv('REGBY_UNWRAP_RATE_MAX', 50),
     storeMax,
     blacklistSeconds: intEnv('REGBY_BLACKLIST_SECONDS', 86_400),
     audit: loadAuditConfig(),

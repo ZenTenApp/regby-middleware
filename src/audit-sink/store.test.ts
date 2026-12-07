@@ -31,6 +31,7 @@ interface StoredRow {
   event: AuditRecord['event'];
   pubkey: string;
   request_event: string;
+  spec: AuditRecord['spec'];
   code: string | null;
   content: string | null;
   reason: string | null;
@@ -43,6 +44,7 @@ const toRecord = (r: StoredRow): AuditRecord => ({
   event: r.event,
   pubkey: r.pubkey,
   requestEvent: r.request_event,
+  spec: r.spec,
   code: r.code,
   content: r.content,
   reason: r.reason,

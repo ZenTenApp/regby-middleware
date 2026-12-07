@@ -1,11 +1,11 @@
-# Test, then deploy to the server: `main` to production, `staging` to the
-# staging stack beside it. Knock the firewall open, SSH in, fast-forward the
-# branch's checkout to the tested commit and rebuild with docker compose.
-# Production's services (broker alone, or broker + audit sink) are the server's
-# call, through COMPOSE_FILE in its .env; staging always runs
-# docker-compose.staging.yml (see docs/deployment.md).
+# Test, then deploy to the server: `main` to production, `staging` and
+# `staging-2` each to its own staging stack beside it. Knock the firewall open,
+# SSH in, fast-forward the branch's checkout to the tested commit and rebuild
+# with docker compose. Production's services (broker alone, or broker + audit
+# sink) are the server's call, through COMPOSE_FILE in its .env; a staging
+# branch always runs docker-compose.<branch>.yml (see docs/deployment.md).
 #
-# Secrets (Settings > Environments > production), shared by both deploys:
+# Secrets (Settings > Environments > production), shared by every deploy:
 #   DEPLOY_HOST          server IP or hostname
 #   DEPLOY_USER          SSH user, in the docker group
 #   DEPLOY_SSH_KEY       private key for that user (ed25519, no passphrase)
@@ -15,7 +15,9 @@
 #   DEPLOY_KNOCK_PORTS   knock sequence, space separated, in order (TCP)
 #   DEPLOY_PATH          absolute path of the repo checkout on the server
 #   DEPLOY_PATH_STAGING  the staging checkout, which a staging push deploys
-#                        instead; must differ from DEPLOY_PATH
+#                        instead
+#   DEPLOY_PATH_STAGING_2  the staging-2 checkout, the same for staging-2
+# Every checkout must differ from the others.
 # The port values are secrets on purpose: a knock sequence anyone with repo
 # read access can see no longer hides the SSH port.
 #
@@ -25,7 +27,7 @@ name: Deploy
 
 on:
   push:
-    branches: [main, staging]
+    branches: [main, staging, staging-2]
   workflow_dispatch:
 
 permissions:
@@ -55,7 +57,7 @@ jobs:
   deploy:
     needs: test
     # A manual run from any other branch only tests it.
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'
+    if: contains(fromJSON('["refs/heads/main", "refs/heads/staging", "refs/heads/staging-2"]'), github.ref)
     runs-on: ubuntu-latest
     # Staging too: it reuses production's connection secrets.
     environment: production
@@ -65,13 +67,12 @@ jobs:
       SSH_USER: ${{ secrets.DEPLOY_USER }}
       SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
       KNOCK_PORTS: ${{ secrets.DEPLOY_KNOCK_PORTS }}
-      # Picked by name, not `cond && a || b`: that falls through to b when a is
-      # empty, so an unset staging path would deploy staging into production.
-      DEPLOY_PATH: ${{ secrets[github.ref_name == 'staging' && 'DEPLOY_PATH_STAGING' || 'DEPLOY_PATH'] }}
-      PRODUCTION_PATH: ${{ secrets.DEPLOY_PATH }}
+      # Every stack's checkout: the first step picks this branch's and checks
+      # that no two stacks share one.
+      PATH_MAIN: ${{ secrets.DEPLOY_PATH }}
+      PATH_STAGING: ${{ secrets.DEPLOY_PATH_STAGING }}
+      PATH_STAGING_2: ${{ secrets.DEPLOY_PATH_STAGING_2 }}
       BRANCH: ${{ github.ref_name }}
-      # Empty for production, which keeps the server's own COMPOSE_FILE.
-      STACK_COMPOSE_FILE: ${{ github.ref_name == 'staging' && 'docker-compose.staging.yml' || '' }}
     steps:
       - name: Check secrets and install SSH keys
         env:
@@ -82,18 +83,39 @@ jobs:
           # silent no-op knock or an `ssh -p ""` error three attempts later.
           : "${HOST:?DEPLOY_HOST not set}" "${SSH_USER:?DEPLOY_USER not set}" \
             "${SSH_PORT:?DEPLOY_SSH_PORT not set}" "${KNOCK_PORTS:?DEPLOY_KNOCK_PORTS not set}" \
-            "${DEPLOY_PATH:?DEPLOY_PATH (DEPLOY_PATH_STAGING for staging) not set}" \
             "${SSH_KEY:?DEPLOY_SSH_KEY not set}" "${KNOWN_HOSTS:?DEPLOY_KNOWN_HOSTS not set}"
-          if [ "$BRANCH" = staging ] && [ "$DEPLOY_PATH" = "$PRODUCTION_PATH" ]; then
-            echo "::error::DEPLOY_PATH_STAGING must not be the production checkout"
+          # Each branch's stack: its checkout, by secret, and its compose file,
+          # empty for production, which keeps the server's own COMPOSE_FILE.
+          # Never defaulted: an unset staging path must fail, not fall through
+          # to production's checkout.
+          case "$BRANCH" in
+            main) DEPLOY_PATH=$PATH_MAIN secret=DEPLOY_PATH compose= ;;
+            staging) DEPLOY_PATH=$PATH_STAGING secret=DEPLOY_PATH_STAGING compose=docker-compose.staging.yml ;;
+            staging-2) DEPLOY_PATH=$PATH_STAGING_2 secret=DEPLOY_PATH_STAGING_2 compose=docker-compose.staging-2.yml ;;
+            *) echo "::error::no stack deploys $BRANCH"; exit 1 ;;
+          esac
+          : "${DEPLOY_PATH:?$secret not set}"
+          # Every path set must be plain: it travels through the server's login
+          # shell unquoted, so no character a shell treats specially, and no
+          # `//`, `.` segment or trailing `/`, so one checkout has one spelling
+          # and the comparison below can't be fooled.
+          plain='^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$'
+          same=0
+          for entry in "DEPLOY_PATH=$PATH_MAIN" "DEPLOY_PATH_STAGING=$PATH_STAGING" "DEPLOY_PATH_STAGING_2=$PATH_STAGING_2"; do
+            name=${entry%%=*} path=${entry#*=}
+            if [ -n "$path" ] && ! [[ $path =~ $plain ]]; then
+              echo "::error::$name must be a plain absolute path"
+              exit 1
+            fi
+            if [ "$path" = "$DEPLOY_PATH" ]; then same=$((same + 1)); fi
+          done
+          # Two stacks in one checkout would deploy one over the other.
+          if [ "$same" -ne 1 ]; then
+            echo "::error::$secret is another branch's checkout too: every stack needs its own"
             exit 1
           fi
-          # The path travels through the server's login shell unquoted, so
-          # allow only characters no shell treats specially.
-          if ! [[ "$DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
-            echo "::error::DEPLOY_PATH must be a plain absolute path"
-            exit 1
-          fi
+          # For the deploy step below.
+          { echo "DEPLOY_PATH=$DEPLOY_PATH"; echo "STACK_COMPOSE_FILE=$compose"; } >> "$GITHUB_ENV"
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
@@ -103,9 +125,9 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/deploy.sh" <<'REMOTE'
           set -euo pipefail
-          # One deploy at a time on the host, production or staging: each ends
-          # with an image prune that would otherwise delete the other's
-          # rollback image mid-check. Held until this script exits.
+          # One deploy at a time on the host, whichever stack: each ends with an
+          # image prune that would otherwise delete another stack's rollback
+          # image mid-check. Held until this script exits.
           if command -v flock >/dev/null; then
             exec 9>/tmp/regby-deploy.lock
             flock 9

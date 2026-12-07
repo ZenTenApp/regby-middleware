@@ -62,10 +62,18 @@ test('parseCodeRequest carries any text, verbatim', () => {
   }
 });
 
-test('parseCodeRequest: content up to the cap is carried, past it dropped silently', () => {
-  const atCap = 'x'.repeat(MAX_CONTENT_LENGTH);
-  assert.equal(parseCodeRequest(atCap).ok, true);
-  assert.deepEqual(parseCodeRequest(`${atCap}x`), { ok: false, reason: 'silent' });
+test('parseCodeRequest: a text is carried while its largest reply fits the relays, past that dropped', () => {
+  // 1025 ASCII characters is the last length before NIP-44 padding takes the
+  // wrapped regby_content_delivered past the relays' 4096 bytes.
+  assert.equal(parseCodeRequest('x'.repeat(1025)).ok, true);
+  assert.deepEqual(parseCodeRequest('x'.repeat(1026)), { ok: false, reason: 'too-long' });
+  // Bytes, not characters: 300 emoji are 600 UTF-16 units but 1200 bytes.
+  assert.deepEqual(parseCodeRequest('😀'.repeat(300)), { ok: false, reason: 'too-long' });
+  // JSON bytes, not characters: a line break is written `\n`, so 1000
+  // characters, half of them line breaks, take 1500.
+  assert.deepEqual(parseCodeRequest('a\n'.repeat(500)), { ok: false, reason: 'too-long' });
+  // Past the cheap bound, refused before it is measured.
+  assert.deepEqual(parseCodeRequest('x'.repeat(MAX_CONTENT_LENGTH + 1)), { ok: false, reason: 'too-long' });
 });
 
 test('parseRedeem reads the code from its tag, trimmed', () => {

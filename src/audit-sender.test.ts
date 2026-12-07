@@ -29,7 +29,7 @@ function fakeFetch(statuses: (number | 'down')[]): { fetch: typeof fetch; sent: 
 }
 
 function entry(overrides: Partial<AuditEntry> = {}): AuditEntry {
-  return { event: 'code_issued', pubkey: HEX, requestEvent: HEX, code: '12345678', ...overrides };
+  return { event: 'code_issued', pubkey: HEX, requestEvent: HEX, spec: 'nip04', code: '12345678', ...overrides };
 }
 
 function sink(f: typeof fetch, queueMax = 100): HttpAuditSink {

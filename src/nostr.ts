@@ -1,24 +1,36 @@
 /**
- * Nostr transport: relay pool, NIP-04 encrypt/decrypt, and regby event
- * build/publish. The middleman secret key never leaves this module's closure.
+ * Nostr transport: relay pool, both DM specs, and regby event build/publish.
+ * The middleman secret key never leaves this module's closure.
  *
- * NIP-04, not NIP-44, and deliberately: regby rides kind 4, and every client on
- * the other side of these relays opens a kind 4 with `nip04.decrypt` and
- * nothing else. One scheme per kind, in both directions - a reply this
- * middleman can encrypt is one the app can read.
+ * Two specs, one per request (`DmSpec`): a NIP-04 kind 4, or a NIP-17 gift
+ * wrap (`nip17.ts`). A reply goes out in the spec its target names, so a
+ * client is always answered in the spec it speaks. A NIP-17 reply is also
+ * wrapped for the broker's own key, as NIP-17 asks of every sender; that copy
+ * comes back on the broker's subscription and is dropped here by id.
  *
- * NIP-04 is unauthenticated (AES-256-CBC, no MAC), so unlike NIP-44 a
- * successful decrypt is NOT evidence of who wrote the ciphertext. Authorship
- * rests entirely on the event signature, which the pool verifies, plus the
- * `p`-tag filter. Nothing here may treat "it decrypted" as "the sender is who
- * they claim".
+ * NIP-04 is unauthenticated (AES-256-CBC, no MAC), so a successful decrypt is
+ * NOT evidence of who wrote the ciphertext. A kind 4's authorship rests on the
+ * event signature, which the pool verifies, plus the `p`-tag filter. A NIP-17
+ * request's rests on its seal's signature, checked in `openGiftWrap`. Nothing
+ * here may treat "it decrypted" as "the sender is who they claim".
  */
 import { SimplePool, useWebSocketImplementation } from 'nostr-tools/pool';
 import { type EventTemplate, finalizeEvent, type VerifiedEvent } from 'nostr-tools/pure';
 import { nip04 } from 'nostr-tools';
 import type { Event, Filter } from 'nostr-tools';
 import WebSocket from 'ws';
-import { EMPTY_CONTENT, REGBY_KIND, INTENT_TAG, INBOUND_INTENTS, type OutboundIntent } from './protocol.ts';
+import {
+  CLIENT_TAG,
+  EMPTY_CONTENT,
+  REGBY_KIND,
+  INBOUND_INTENTS,
+  relayTags,
+  replyHead,
+  type DmSpec,
+  type OutboundIntent,
+} from './protocol.ts';
+import { GIFT_WRAP_KIND, giftWrapWithCopy, openGiftWrap } from './nip17.ts';
+import { BoundedMap } from './bounded-map.ts';
 import { DeletionQueue } from './deletion-queue.ts';
 import { nowSeconds } from './time.ts';
 import { errorMessage, logger } from './logger.ts';
@@ -26,16 +38,16 @@ import { errorMessage, logger } from './logger.ts';
 /** NIP-09 deletion request kind. */
 const DELETION_KIND = 5;
 
-/**
- * The DM relays REJECT any write without a `client` tag
- * (`invalid: missing required tag: client`), so every event we publish carries
- * one. The app tags its own events the same way (`clientTag()` in the app's
- * `config/nostr.ts`).
- */
-const CLIENT_TAG: string[] = ['client', 'regby-middleware'];
-
 /** Max `e` refs per deletion event - chunk larger batches across events. */
 const MAX_DELETE_REFS = 500;
+
+/**
+ * Sender copies remembered so they skip the unwrap budget when the relays echo
+ * them back. A copy only comes back while a subscription's `since` covers it,
+ * minutes at most, so this is far past any real reply rate; one evicted early
+ * is still unwrapped and dropped, as it is not addressed to the broker.
+ */
+const OWN_COPIES_MAX = 10_000;
 
 // nostr-tools' SimplePool needs a WebSocket implementation in Node.
 useWebSocketImplementation(WebSocket);
@@ -43,8 +55,36 @@ useWebSocketImplementation(WebSocket);
 export interface ReplyTarget {
   /** Pubkey to encrypt + address the reply to. */
   recipientPubkey: string;
-  /** Event id of the request this reply answers - goes in the `e` tag. */
+  /** Id of the request this reply answers - goes in the `e` tag. */
   requestEventId: string;
+  /** The spec the reply is sent in: the request's own, or for a merchant notice the code request's. */
+  spec: DmSpec;
+}
+
+/** A request as the broker reads it, whichever spec carried it. */
+export interface InboundRequest {
+  spec: DmSpec;
+  /** What replies name in `e`: the kind 4's id, or the NIP-17 inner message's. */
+  id: string;
+  /** The verified sender: the kind 4's signer, or the seal's (who wrote the inner message). */
+  pubkey: string;
+  /** The sender's own time: the kind 4's, or the inner message's. */
+  createdAt: number;
+  tags: string[][];
+  /** NIP-04 ciphertext (or a raw `""`), or NIP-17 plain text: read it through `open`. */
+  content: string;
+}
+
+/** A kind 4 as a request: its signature, already verified by the pool, is the sender's. */
+export function kind4Request(event: Event): InboundRequest {
+  return {
+    spec: 'nip04',
+    id: event.id,
+    pubkey: event.pubkey,
+    createdAt: event.created_at,
+    tags: event.tags,
+    content: event.content,
+  };
 }
 
 export interface ReplyOptions {
@@ -60,19 +100,31 @@ export interface ReplyOptions {
 }
 
 export interface ReGBYTransport {
-  /** Subscribe to inbound regby events addressed to the middleman. */
+  /**
+   * Subscribe to inbound events addressed to the middleman: regby kind 4s and
+   * every gift wrap (a wrap's kind and intent only show once it is opened).
+   */
   subscribe(onEvent: (event: Event) => void): { close: () => void };
   /**
-   * Encrypt + sign + publish a raw-content reply of `intent` to a target (see
-   * `ReplyOptions`). Resolves true when at least one relay accepted it; relay
-   * failures resolve false rather than reject.
+   * Encrypt + sign + publish a raw-content reply of `intent` to a target, in
+   * the target's spec (see `ReplyOptions`). Resolves true when at least one
+   * relay accepted it; relay failures resolve false rather than reject. A
+   * NIP-17 reply's sender copy follows once the reply is out, best effort and
+   * not awaited, so it never delays the next message in a flow.
    */
   reply(target: ReplyTarget, intent: OutboundIntent, content: string, options?: ReplyOptions): Promise<boolean>;
-  /** Decrypt an inbound event's content with the sender's conversation key. */
-  decrypt(senderPubkey: string, content: string): string;
+  /** Open a gift wrap into the request it carries; null when it fails any check (see `openGiftWrap`). */
+  unwrap(wrap: Event): InboundRequest | null;
+  /** A request's content as plain text: NIP-04 decrypted, NIP-17 as it is. Throws when it does not decrypt. */
+  open(request: InboundRequest): string;
   /** Publish NIP-09 deletions for our reply events whose expiry has passed. */
   purgeExpired(): Promise<void>;
   close(): void;
+}
+
+interface Rejection {
+  relay: string;
+  reason: string;
 }
 
 /**
@@ -80,10 +132,7 @@ export interface ReGBYTransport {
  * message, an AUTH refusal, or a socket failure all land here - without them an
  * `accepted: 0` publish says nothing about why.
  */
-function collectRejections(
-  results: PromiseSettledResult<unknown>[],
-  relays: string[],
-): { relay: string; reason: string }[] {
+function collectRejections(results: PromiseSettledResult<unknown>[], relays: string[]): Rejection[] {
   return results.flatMap((r, i) =>
     r.status === 'rejected'
       ? [{ relay: relays[i] ?? 'unknown', reason: errorMessage(r.reason) }]
@@ -104,6 +153,7 @@ export function createTransport(
   // `ensureRelay` for the same URL would buy nothing but two sockets.
   const pool = new SimplePool({ enablePing: true });
   const deletions = new DeletionQueue();
+  const ownCopies = new BoundedMap<string, true>(OWN_COPIES_MAX);
 
   // The DM relays gate write (and may gate read) operations behind NIP-42 AUTH.
   // On a relay's `auth-required` challenge, sign its kind-22242 template with the
@@ -228,6 +278,19 @@ export function createTransport(
   const publishToAll = (event: VerifiedEvent): Promise<PromiseSettledResult<string>[]> =>
     Promise.allSettled(relays.map((url) => publishToRelay(url, event)));
 
+  /** `publishToAll`, logged at debug as `message` with `fields`, how many relays took it and why the rest refused. */
+  const publishLogged = async (
+    event: VerifiedEvent,
+    message: string,
+    fields: Record<string, unknown>,
+  ): Promise<{ accepted: number; rejections: Rejection[] }> => {
+    const results = await publishToAll(event);
+    const accepted = results.filter((r) => r.status === 'fulfilled').length;
+    const rejections = collectRejections(results, relays);
+    logger.debug(message, { ...fields, accepted, ...(rejections.length > 0 ? { rejections } : {}) });
+    return { accepted, rejections };
+  };
+
   // No conversation-key cache under NIP-04: `nip04.encrypt`/`decrypt` take the
   // secret key and the peer pubkey and do the ECDH internally, with no API for
   // a precomputed key. That is one ECDH per message rather than one per peer -
@@ -247,13 +310,7 @@ export function createTransport(
         },
         secretKey,
       );
-      const results = await publishToAll(event);
-      const rejections = collectRejections(results, relays);
-      logger.debug('Published deletion', {
-        count: batch.length,
-        accepted: results.filter((r) => r.status === 'fulfilled').length,
-        ...(rejections.length > 0 ? { rejections } : {}),
-      });
+      await publishLogged(event, 'Published deletion', { count: batch.length });
     }
   };
 
@@ -268,19 +325,28 @@ export function createTransport(
       const RESUB_INTERVAL_MS = 120_000;
       const OVERLAP_SECONDS = Math.floor(RESUB_INTERVAL_MS / 1000) + 15;
 
+      // A sender copy is addressed to the broker, so it matches the wrap
+      // filter; its id alone marks it, before any decrypt.
+      const deliver = (event: Event): void => {
+        if (!ownCopies.has(event.id)) onEvent(event);
+      };
+
+      // One REQ per spec, same `since`: ReGBY wraps carry the real time (see
+      // `nip17.ts`). A wrap hides its intent, so all of ours are read.
       const openSub = (since: number, initial: boolean): { close: () => void } => {
-        const filter: Filter = {
-          kinds: [REGBY_KIND],
-          '#p': [publicKey],
-          '#i': [...INBOUND_INTENTS],
-          since,
-        };
+        const filters: Filter[] = [
+          { kinds: [REGBY_KIND], '#p': [publicKey], '#i': [...INBOUND_INTENTS], since },
+          { kinds: [GIFT_WRAP_KIND], '#p': [publicKey], since },
+        ];
         logger[initial ? 'info' : 'debug']('Subscribing', { relays, since });
-        return pool.subscribeMany(relays, filter, {
-          onauth,
-          onevent: onEvent,
-          oneose: () => logger.debug('Relays reached end of stored events'),
-        });
+        const subs = filters.map((filter) =>
+          pool.subscribeMany(relays, filter, {
+            onauth,
+            onevent: deliver,
+            oneose: () => logger.debug('Relays reached end of stored events', { kind: filter.kinds?.[0] }),
+          }),
+        );
+        return { close: () => subs.forEach((sub) => sub.close()) };
       };
 
       let current: { close: () => void } | null = null;
@@ -313,58 +379,84 @@ export function createTransport(
       };
     },
 
-    decrypt(senderPubkey, content) {
-      // Keyed by the event's author, which the pool has already verified the
-      // signature of. A decrypt that succeeds says the ciphertext was written
-      // by someone holding the ECDH secret; it is the signature, not this, that
-      // says who - see this module's note.
-      if (content === EMPTY_CONTENT) return EMPTY_CONTENT;
-      return nip04.decrypt(secretKey, senderPubkey, content);
+    unwrap(wrap) {
+      const rumor = openGiftWrap(wrap, secretKey, publicKey);
+      if (rumor === null) return null;
+      return {
+        spec: 'nip17',
+        id: rumor.id,
+        pubkey: rumor.pubkey,
+        createdAt: rumor.created_at,
+        tags: rumor.tags,
+        content: rumor.content,
+      };
+    },
+
+    open(request) {
+      // NIP-17 content was decrypted with the wrap. A kind 4's is keyed by
+      // its author, whose signature the pool verified; a decrypt that succeeds
+      // says only that the writer held the ECDH secret (see this module's note).
+      if (request.spec === 'nip17' || request.content === EMPTY_CONTENT) return request.content;
+      return nip04.decrypt(secretKey, request.pubkey, request.content);
     },
 
     async reply(target, intent, content, { extraTags = [], createdAt = nowSeconds() } = {}) {
       // Raw outbound content before encryption (the carried content). Debug only.
-      logger.debug('Outbound plaintext', { intent, to: target.recipientPubkey.slice(0, 12), content });
-      const ciphertext =
-        content === EMPTY_CONTENT ? EMPTY_CONTENT : nip04.encrypt(secretKey, target.recipientPubkey, content);
+      logger.debug('Outbound plaintext', {
+        intent,
+        spec: target.spec,
+        to: target.recipientPubkey.slice(0, 12),
+        content,
+      });
       const expiresAt = createdAt + eventExpirySeconds;
-      const event = finalizeEvent(
-        {
-          kind: REGBY_KIND,
-          created_at: createdAt,
-          tags: [
-            ['p', target.recipientPubkey],
-            ['e', target.requestEventId],
-            [INTENT_TAG, intent],
-            ['expiration', String(expiresAt)],
-            CLIENT_TAG,
-            ...extraTags,
-          ],
-          content: ciphertext,
-        },
-        secretKey,
-      );
-      // Track for active NIP-09 deletion once the advisory expiry lapses.
-      deletions.add(event.id, expiresAt);
+      const head = replyHead(target.recipientPubkey, target.requestEventId, intent);
+      let event: VerifiedEvent;
+      let copy: VerifiedEvent | null = null;
+      if (target.spec === 'nip17') {
+        // Relays see only the wrap's tags: the recipient, the expiry they
+        // enforce, and the `client` tag they require on every write. A wrap is
+        // signed by a one-time key, so it can't be deleted by NIP-09 later;
+        // its expiry alone removes it.
+        const wrapped = giftWrapWithCopy(
+          { created_at: createdAt, tags: [...head, ...extraTags], content },
+          secretKey,
+          publicKey,
+          target.recipientPubkey,
+          relayTags(expiresAt),
+        );
+        event = wrapped.wrap;
+        copy = wrapped.copy;
+      } else {
+        const ciphertext =
+          content === EMPTY_CONTENT ? EMPTY_CONTENT : nip04.encrypt(secretKey, target.recipientPubkey, content);
+        event = finalizeEvent(
+          { kind: REGBY_KIND, created_at: createdAt, tags: [...head, ...relayTags(expiresAt), ...extraTags], content: ciphertext },
+          secretKey,
+        );
+        // Track for active NIP-09 deletion once the advisory expiry lapses.
+        deletions.add(event.id, expiresAt);
+      }
       // Same ordering rule as the subscription: a write on these relays is
       // AUTH-gated too, and `publish` neither waits for AUTH nor retries after
       // an `auth-required` OK:false. Auth runs per relay inside `publishToAll`,
       // so a stuck relay cannot hold the reply back from a healthy one.
-      const results = await publishToAll(event);
-      const accepted = results.filter((r) => r.status === 'fulfilled').length;
-      const rejections = collectRejections(results, relays);
-      logger.debug('Published reply', {
+      const { accepted, rejections } = await publishLogged(event, 'Published reply', {
         intent,
+        spec: target.spec,
         to: target.recipientPubkey.slice(0, 12),
-        accepted,
         attempted: relays.length,
-        ...(rejections.length > 0 ? { rejections } : {}),
       });
       if (accepted === 0) {
         // Carry the per-relay reason: a bounced reply is otherwise a silent
         // dead-end for the customer, with no clue whether a relay guard
         // (kind/size/expiry/AUTH/write policy) or a dead socket dropped it.
-        logger.warn('Reply accepted by no relay', { intent, rejections });
+        logger.warn('Reply accepted by no relay', { intent, spec: target.spec, rejections });
+      } else if (copy !== null) {
+        // Only for a reply that went out, so it never records a message nobody
+        // received; best effort, as store and audit are the broker's record.
+        // Remembered first: a relay may echo it before confirming it.
+        ownCopies.set(copy.id, true);
+        void publishLogged(copy, 'Published sender copy', { intent });
       }
       return accepted > 0;
     },
