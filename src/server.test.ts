@@ -8,7 +8,16 @@ import type { InboundRequest, ReGBYTransport, ReplyOptions, ReplyTarget } from '
 import { GIFT_WRAP_KIND } from './nip17.ts';
 import { MemoryAudit } from './audit.fixture.ts';
 import { testConfig } from './config.fixture.ts';
-import { CODE_TAG, FROM_TAG, TO_TAG, type DmSpec, type OutboundIntent } from './protocol.ts';
+import {
+  CODE_TAG,
+  CONFLICT_INTENT,
+  CONTENT_DELIVERED_INTENT,
+  FROM_TAG,
+  TO_TAG,
+  type DmSpec,
+  type OutboundIntent,
+} from './protocol.ts';
+import { nowSeconds } from './time.ts';
 
 const BROKER = 'f'.repeat(64);
 const MERCHANT = 'a'.repeat(64);
@@ -18,13 +27,20 @@ const INVOICE =
   'defito://base/0xabc&amount=USDT:1&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721' +
   '&valid_until=1795219200&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef';
 
+/** Replies to the merchant about a customer, on the thread of their code request. */
+const NOTICE_INTENTS: ReadonlySet<OutboundIntent> = new Set([CONTENT_DELIVERED_INTENT, CONFLICT_INTENT]);
+
+/** A test's short id (`'3'`) as a full 64-character event id. */
+function eventId(short: string): string {
+  return short.repeat(64).slice(0, 64);
+}
+
 interface SentReply {
   target: ReplyTarget;
   intent: OutboundIntent;
   content: string;
   extraTags: readonly string[][];
-  /** Only when the broker set it; otherwise the transport stamps publish time. */
-  createdAt?: number;
+  createdAt: number;
 }
 
 /**
@@ -42,6 +58,9 @@ class FakeTransport implements ReGBYTransport {
   readonly wraps = new Map<string, InboundRequest>();
   /** How many wraps the broker tried to open. */
   unwrapped = 0;
+  /** Seconds added to each request's `created_at`, as a sender's clock may be off. */
+  clientClockOffset = 0;
+  private readonly requestTimes = new Map<string, number>();
   private onEvent: ((event: Event) => void) | null = null;
 
   subscribe(onEvent: (event: Event) => void): { close: () => void } {
@@ -53,9 +72,9 @@ class FakeTransport implements ReGBYTransport {
     target: ReplyTarget,
     intent: OutboundIntent,
     content: string,
-    { extraTags = [], createdAt }: ReplyOptions = {},
+    { extraTags = [], createdAt }: ReplyOptions,
   ): Promise<boolean> {
-    this.sent.push({ target, intent, content, extraTags, ...(createdAt === undefined ? {} : { createdAt }) });
+    this.sent.push({ target, intent, content, extraTags, createdAt });
     return this.deliveredTo.get(target.recipientPubkey) ?? true;
   }
 
@@ -73,6 +92,20 @@ class FakeTransport implements ReGBYTransport {
 
   close(): void {}
 
+  /** The `created_at` that request `id` (as given to `inbound`) carried. */
+  requestAt(id: string): number {
+    const at = this.requestTimes.get(eventId(id));
+    assert.ok(at !== undefined, `no request ${id}`);
+    return at;
+  }
+
+  /** The broker's answer to request `id`: the first reply naming it, before any notice on its thread. */
+  replyTo(id: string): SentReply {
+    const reply = this.sent.find((r) => r.target.requestEventId === eventId(id));
+    assert.ok(reply, `no reply to ${id}`);
+    return reply;
+  }
+
   /**
    * Deliver an inbound request in `spec` and let the broker finish handling
    * it. Its id is `id` repeated; under NIP-17 that is the inner message's, and
@@ -88,13 +121,14 @@ class FakeTransport implements ReGBYTransport {
     wrapId = `w${id}`,
   ): Promise<void> {
     assert.ok(this.onEvent, 'broker not started');
-    const createdAt = Math.floor(Date.now() / 1000);
+    const createdAt = nowSeconds() + this.clientClockOffset;
     const tags = [['p', BROKER], ['i', intent], ...extraTags];
-    const requestId = id.repeat(64).slice(0, 64);
+    const requestId = eventId(id);
+    this.requestTimes.set(requestId, createdAt);
     if (spec === 'nip04') {
       this.onEvent({ id: requestId, pubkey, kind: 4, created_at: createdAt, tags, content, sig: '' });
     } else {
-      const wrap = wrapId.repeat(64).slice(0, 64);
+      const wrap = eventId(wrapId);
       this.wraps.set(wrap, { spec, id: requestId, pubkey, createdAt, tags, content });
       this.emitWrap(wrap, createdAt);
     }
@@ -105,7 +139,7 @@ class FakeTransport implements ReGBYTransport {
 
   /** A wrap that opens to nothing, as one failing a check in `openGiftWrap` does. */
   async unopenableWrap(wrapId: string): Promise<void> {
-    this.emitWrap(wrapId.repeat(64).slice(0, 64), Math.floor(Date.now() / 1000));
+    this.emitWrap(eventId(wrapId), nowSeconds());
     await new Promise((r) => setImmediate(r));
   }
 
@@ -136,10 +170,15 @@ const CONFIG: Config = testConfig({ publicKey: BROKER });
  * The store's clock: real now, plus an offset a test may move. The merchant's
  * `created_at` (real now) anchors each code, so a fixed clock still mints.
  */
-function storeClock(): { now: () => number; at: number; advance: (s: number) => void } {
-  const at = Math.floor(Date.now() / 1000);
+function storeClock(): { now: () => number; advance: (s: number) => void } {
+  const at = nowSeconds();
   let offset = 0;
-  return { now: () => at + offset, at, advance: (s) => (offset += s) };
+  return { now: () => at + offset, advance: (s) => (offset += s) };
+}
+
+/** What the broker told the merchant about customers, in order. */
+function merchantNotices(transport: FakeTransport): SentReply[] {
+  return transport.sent.filter((r) => NOTICE_INTENTS.has(r.intent));
 }
 
 async function withBroker(
@@ -181,20 +220,20 @@ async function mint(transport: FakeTransport, content = INVOICE, spec: DmSpec = 
 }
 
 test('a redeem names the merchant to the customer and notifies the merchant with the content', async () => {
-  const clock = storeClock();
   await withBroker(async (transport, audit) => {
     const code = await mint(transport);
     await transport.redeem('3', CUSTOMER, code);
+    const requestAt = transport.requestAt('3');
 
     const [, toCustomer, toMerchant] = transport.sent;
-    // Event 4: the invoice, tagged with who it is from, dated when the store
-    // counted the customer.
+    // Event 4: the invoice, tagged with who it is from, dated a second past
+    // event 3 so the customer's client lists it after.
     assert.deepEqual(toCustomer, {
       target: { recipientPubkey: CUSTOMER, requestEventId: '3'.repeat(64), spec: 'nip04' },
       intent: 'regby_content',
       content: INVOICE,
       extraTags: [[CODE_TAG, code], [FROM_TAG, MERCHANT]],
-      createdAt: clock.at,
+      createdAt: requestAt + 1,
     });
     // Event 5: the same invoice to the merchant, on their own request's
     // thread, dated a second after event 4 so every client lists it after.
@@ -203,7 +242,7 @@ test('a redeem names the merchant to the customer and notifies the merchant with
       intent: 'regby_content_delivered',
       content: INVOICE,
       extraTags: [[CODE_TAG, code], [TO_TAG, CUSTOMER]],
-      createdAt: clock.at + 1,
+      createdAt: requestAt + 2,
     });
     assert.deepEqual(
       audit.entries.map((e) => [e.event, e.pubkey, e.content, e.delivered]),
@@ -213,7 +252,7 @@ test('a redeem names the merchant to the customer and notifies the merchant with
         ['merchant_notified', MERCHANT, INVOICE, true],
       ],
     );
-  }, clock.now);
+  });
 });
 
 test('a redeem is read from its code tag alone and never decrypted', async () => {
@@ -249,11 +288,11 @@ test('the merchant is notified even when the customer\'s reply reached no relay'
 });
 
 test('a second customer inside the minute is refused as already redeemed, and the merchant gets a conflict', async () => {
-  const clock = storeClock();
   await withBroker(async (transport, audit) => {
     const code = await mint(transport);
     await transport.redeem('3', CUSTOMER, code);
-    await transport.redeem('4', SECOND_CUSTOMER, code); // same second
+    await transport.redeem('4', SECOND_CUSTOMER, code); // usually the same second
+    const firstAt = transport.requestAt('3');
     // The refused customer gets a plain failure; only the merchant is warned.
     const refusal = transport.sent.find((r) => r.target.recipientPubkey === SECOND_CUSTOMER);
     assert.deepEqual(refusal, {
@@ -261,16 +300,16 @@ test('a second customer inside the minute is refused as already redeemed, and th
       intent: 'regby_code_already_redeemed',
       content: '',
       extraTags: [[CODE_TAG, code]],
-      createdAt: clock.at,
+      createdAt: transport.requestAt('4') + 1,
     });
     // The winner's notice echoes the content and names them; the conflict is
-    // bare. Each is dated past its customer's reply, in arrival order.
-    const notices = transport.sent.filter((r) => r.target.recipientPubkey === MERCHANT && r.intent !== 'regby_code');
+    // bare. Each is dated past its customer's reply and the code's previous
+    // notice, so these hold even if request 4 lands a second later.
     assert.deepEqual(
-      notices.map((r) => [r.intent, r.target.requestEventId, r.content, r.extraTags, r.createdAt]),
+      merchantNotices(transport).map((r) => [r.intent, r.target.requestEventId, r.content, r.extraTags, r.createdAt]),
       [
-        ['regby_content_delivered', '1'.repeat(64), INVOICE, [[CODE_TAG, code], [TO_TAG, CUSTOMER]], clock.at + 1],
-        ['regby_conflict', '1'.repeat(64), '', [[CODE_TAG, code]], clock.at + 2],
+        ['regby_content_delivered', '1'.repeat(64), INVOICE, [[CODE_TAG, code], [TO_TAG, CUSTOMER]], firstAt + 2],
+        ['regby_conflict', '1'.repeat(64), '', [[CODE_TAG, code]], firstAt + 3],
       ],
     );
     // Only the merchant's own text is recorded as content.
@@ -284,7 +323,7 @@ test('a second customer inside the minute is refused as already redeemed, and th
         ['merchant_notified', MERCHANT, 'conflict', undefined],
       ],
     );
-  }, clock.now);
+  });
 });
 
 test('the winner asking again is served again; a refused customer is refused again; no second notices', async () => {
@@ -294,16 +333,16 @@ test('the winner asking again is served again; a refused customer is refused aga
     await transport.redeem('4', SECOND_CUSTOMER, code);
     await transport.redeem('5', CUSTOMER, code); // the winner again
     await transport.redeem('6', SECOND_CUSTOMER, code); // the refused one again
-    const answer = (id: string) => transport.sent.find((r) => r.target.requestEventId === id.repeat(64));
-    assert.deepEqual(answer('5'), {
+    assert.deepEqual(transport.replyTo('5'), {
       target: { recipientPubkey: CUSTOMER, requestEventId: '5'.repeat(64), spec: 'nip04' },
       intent: 'regby_content',
       content: INVOICE,
       extraTags: [[CODE_TAG, code], [FROM_TAG, MERCHANT]],
+      createdAt: transport.requestAt('5') + 1,
     });
-    assert.equal(answer('6')?.intent, 'regby_code_already_redeemed');
+    assert.equal(transport.replyTo('6').intent, 'regby_code_already_redeemed');
     assert.deepEqual(
-      transport.sent.filter((r) => r.target.recipientPubkey === MERCHANT && r.intent !== 'regby_code').map((r) => r.intent),
+      merchantNotices(transport).map((r) => r.intent),
       ['regby_content_delivered', 'regby_conflict'],
     );
     const redeems = audit.entries.filter((e) => e.event === 'redeem');
@@ -314,6 +353,56 @@ test('the winner asking again is served again; a refused customer is refused aga
         ['5'.repeat(64), 'repeat'],
       ],
     );
+  });
+});
+
+test('every reply is dated a second past its request, so clients list the request first', async () => {
+  await withBroker(async (transport) => {
+    const code = await mint(transport, INVOICE, 'nip17');
+    await transport.redeem('3', CUSTOMER, code, 'nip17');
+    await transport.redeem('4', SECOND_CUSTOMER, code);
+    await transport.redeem('5', CUSTOMER, '12345678');
+    assert.deepEqual(
+      ['1', '3', '4', '5'].map((id) => {
+        const reply = transport.replyTo(id);
+        return [reply.intent, reply.createdAt - transport.requestAt(id)];
+      }),
+      [
+        ['regby_code', 1],
+        ['regby_content', 1],
+        ['regby_code_already_redeemed', 1],
+        ['regby_code_not_found', 1],
+      ],
+    );
+  });
+});
+
+test('a sender\'s clock running ahead inside the tolerance moves the reply, and its notice, with it', async () => {
+  await withBroker(async (transport) => {
+    transport.clientClockOffset = CONFIG.clockSkewSeconds - 5;
+    const code = await mint(transport);
+    await transport.redeem('3', CUSTOMER, code);
+    const requestAt = transport.requestAt('3');
+    assert.equal(transport.replyTo('3').createdAt, requestAt + 1);
+    assert.deepEqual(
+      merchantNotices(transport).map((r) => r.createdAt),
+      [requestAt + 2],
+    );
+  });
+});
+
+test('a sender\'s clock past the tolerance, or behind, leaves the server clock to date the reply', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const now = nowSeconds();
+  await withBroker(async (transport) => {
+    // Too far ahead: the stamp snaps to now, so the relays still accept the reply.
+    transport.clientClockOffset = CONFIG.clockSkewSeconds + 3600;
+    await transport.inbound('4', MERCHANT, 'request_regby_code', INVOICE);
+    assert.equal(transport.replyTo('4').createdAt, now + 1);
+    // Behind: never dated in the past.
+    transport.clientClockOffset = -10;
+    await transport.inbound('5', MERCHANT, 'request_regby_code', INVOICE);
+    assert.equal(transport.replyTo('5').createdAt, now);
   });
 });
 

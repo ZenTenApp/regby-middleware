@@ -248,15 +248,20 @@ show `regby_conflict` prominently, as "check who you are dealing with",
 worded by the app itself (the notice carries no text). The refused customer
 gets the plain `regby_code_already_redeemed` failure and asks for a new code.
 
-**Replies list before notices, notices keep arrival order.** Clients list
-events by `created_at`, not by when they arrive. A customer's reply that
-causes a notice is dated the moment the store counted them, and the notice
-one second past both that and the code's previous notice; a reply that
-causes none (a repeat, an already counted refusal) is dated when sent. So
-event 4 (or the refusal) always lists before the notice it causes, and two
-customers in the same second still get distinct, ordered notices. A notice
-is usually dated a second ahead of the clock; a burst of distinct customers
-on one code adds a second each, bounded by the global redeem limit.
+**Replies list after their requests, notices after replies, in arrival
+order.** Clients list events by `created_at`, not by when they arrive, and
+break a tie their own way. A NIP-17 chat lists the sender's own copy of a
+request right beside the broker's reply, so a tie shows. Every reply is
+dated one second past its request's `created_at` (clamped to the server
+clock within `REGBY_CLOCK_SKEW_SECONDS`), or at the clock if that is later.
+A merchant notice is dated one second past both the customer's reply and
+the code's previous notice. So event 2 lists after event 1, event 4 (or the
+refusal) after event 3 and before the notice it causes, and two customers
+in the same second still get distinct, ordered notices. A reply is usually
+dated a second ahead of the clock and its notice two; a sender's clock
+running ahead inside the tolerance moves both with it, and a burst of
+distinct customers on one code adds a second each, bounded by the global
+redeem limit.
 
 ### Code store
 

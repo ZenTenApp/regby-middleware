@@ -29,7 +29,7 @@ loudly instead of running half configured. Integers must be positive.
 | --- | --- | --- |
 | `REGBY_CODE_TTL_SECONDS` | `60` | How long a code can be redeemed, counted from the merchant request's `created_at`. Must match the app's `REGBY_CODE_TTL_MS`. |
 | `REGBY_CODE_RETAIN_SECONDS` | `3600` | How long after the request a lapsed code answers `regby_code_expired`. After that it answers `regby_code_locked` until 72 h, then `regby_code_not_found`. |
-| `REGBY_CLOCK_SKEW_SECONDS` | `30` | Tolerance between a request's `created_at` and the server clock. Stamps outside it are clamped so a forged time can't stretch a code's life. |
+| `REGBY_CLOCK_SKEW_SECONDS` | `30` | Tolerance between a request's `created_at` and the server clock. Stamps outside it are clamped so a forged time can't stretch a code's life, or date a reply (one second past its request) too far ahead for the relays. |
 | `REGBY_EVENT_EXPIRY_SECONDS` | `259140` | NIP-40 `expiration` put on every published event (72 h less one minute). Relay retention only, unrelated to code validity. |
 
 Boot checks: `CLOCK_SKEW < CODE_TTL`, `CODE_RETAIN >= CODE_TTL`,

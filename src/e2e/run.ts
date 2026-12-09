@@ -190,6 +190,12 @@ function expectReply(
   if (want.code !== undefined) check(`${label}: code tag`, tag(message, CODE_TAG) === want.code, tag(message, CODE_TAG));
 }
 
+/** `later` dated after `earlierAt`: clients list by `created_at`, and a tie can list them either way. */
+function expectDatedAfter(label: string, earlierAt: number | undefined, later: BrokerMessage | undefined): void {
+  const ok = earlierAt !== undefined && later !== undefined && later.createdAt > earlierAt;
+  check(label, ok, [earlierAt, later?.createdAt]);
+}
+
 async function expectSilence(label: string, client: E2EClient, request: string): Promise<void> {
   await delay(SILENCE_MS);
   check(`${label}: no reply`, client.repliesTo(request).length === 0, client.repliesTo(request).map((m) => tag(m, 'i')));
@@ -232,6 +238,7 @@ async function everyPairing(broker: RunningBroker): Promise<Kept[]> {
       if (!minted) continue;
       const [codeReply] = merchant.repliesTo(minted.request);
       expectReply('event 2', codeReply, { intent: 'regby_code', spec: merchantSpec, content: text });
+      expectDatedAfter('event 2 dated after event 1', merchant.sentAt(minted.request), codeReply);
       if (codeReply) {
         check('event 2 served to the merchant from storage', await merchant.fetchable(codeReply.eventId));
         kept.push({ merchant, reply: codeReply });
@@ -240,16 +247,13 @@ async function everyPairing(broker: RunningBroker): Promise<Kept[]> {
       const { request, reply } = await redeem(customer, customerSpec, minted.code);
       expectReply('event 4', reply, { intent: 'regby_content', spec: customerSpec, content: text, code: minted.code });
       check('event 4: from = merchant', reply !== undefined && tag(reply, 'from') === merchant.pubkey);
+      expectDatedAfter('event 4 dated after event 3', customer.sentAt(request), reply);
 
       const notices = await merchant.waitForReplies(minted.request, 2, REPLY_MS);
       const delivered = notices.find((m) => tag(m, 'i') === 'regby_content_delivered');
       expectReply('event 5', delivered, { intent: 'regby_content_delivered', spec: merchantSpec, content: text, code: minted.code });
       check('event 5: to = customer', delivered !== undefined && tag(delivered, 'to') === customer.pubkey);
-      check(
-        'event 5 dated after event 4',
-        delivered !== undefined && reply !== undefined && delivered.createdAt > reply.createdAt,
-        [reply?.createdAt, delivered?.createdAt],
-      );
+      expectDatedAfter('event 5 dated after event 4', reply?.createdAt, delivered);
 
       check('audit: code_issued in merchant spec', (await auditSpec(broker.audit, 'code_issued', minted.request)) === merchantSpec);
       check('audit: redeem in customer spec', (await auditSpec(broker.audit, 'redeem', request)) === customerSpec);

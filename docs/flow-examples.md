@@ -43,7 +43,7 @@ Event on relay:
   "sig": "…"
 }
 ```
-Server: read `i:request_regby_code` → decrypt → drop it silently if it is binary or too long for its largest reply to fit the relays → `store.mint(content, clampToSkew(created_at), { merchant pubkey, request event id })` → 8-digit code (SQLite row), valid 1 min from the merchant's `created_at` (or until first redeem), answering `regby_code_expired` for 1 h and held back from reuse for 72 h. The content is stored verbatim and never read: networks, coins, amounts, even whether it is a `defito://` invoice at all, are the receiving wallet's to check.
+Server: read `i:request_regby_code` → decrypt → drop it silently if it is binary or too long for its largest reply to fit the relays → `store.mint(content, clampToClock(created_at), { merchant pubkey, request event id })` → 8-digit code (SQLite row), valid 1 min from the merchant's `created_at` (or until first redeem), answering `regby_code_expired` for 1 h and held back from reuse for 72 h. The content is stored verbatim and never read: networks, coins, amounts, even whether it is a `defito://` invoice at all, are the receiving wallet's to check.
 
 ## Hop 2 - middleman → merchant (`i: regby_code`)
 
@@ -128,6 +128,7 @@ Event:
 }
 ```
 Customer matches by `["e", <its request id>]`, decrypts → content (here a `defito://` invoice) → `ingestPaymentUri` → confirm → pay.
+`created_at` is one second past hop 3's, so a client that lists both, as a NIP-17 chat does, shows hop 3 first. Every reply is dated this way, hop 2 included.
 `from` is the hex pubkey of the key that signed hop 1 (plaintext, unlike the content).
 
 ## Hop 5 - middleman → merchant (`i: regby_content_delivered`)
@@ -165,9 +166,9 @@ Event:
 ```
 `e` is the merchant's own hop 1 event, so the POS can match the notice to the
 code it is showing. `to` is the customer's hex pubkey, in plaintext.
-`created_at` is one second past hop 4's, which is the moment the server
-counted that customer, not when it published, so every client lists hop 4
-first. An app that predates this intent drops the event as unknown.
+`created_at` is one second past hop 4's, not when it published, so every
+client lists hop 4 first. An app that predates this intent drops the event
+as unknown.
 
 ## Another customer inside the minute
 
@@ -226,10 +227,11 @@ To the merchant, on their own hop 1 like hop 5, with empty content and no
   inside the minute gets hop 4 again; a refused customer gets
   `regby_code_already_redeemed` again. Neither causes a further notice.
 - The intent alone says who got the content, whatever order the notices
-  arrive in. The server also dates each notice at least one second after
-  the customer's own reply and after the code's previous notice, so clients
-  list each reply before its notice and the notices in the order the
-  customers arrived in.
+  arrive in. The server also dates each reply one second past its hop 3,
+  and each notice at least one second after the customer's own reply and
+  after the code's previous notice, so clients list each reply after its
+  request and before its notice, and the notices in the order the customers
+  arrived in.
 - A customer past the minute, the winner included, gets `regby_code_expired`
   and the merchant hears nothing.
 
