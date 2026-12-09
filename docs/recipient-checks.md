@@ -8,7 +8,7 @@ removed. Each one is now the app's job.
 The middleware still refuses only:
 
 - binary content (NUL / C0 controls other than tab and line breaks, `U+FFFD`)
-- content over 4096 characters
+- content too long for its largest reply to fit the relays (see "Size")
 - a redeem whose content is not exactly eight digits (after trimming)
 
 ## Status in the app
@@ -69,17 +69,41 @@ These did not exist when the middleware judged content.
    can stay on the app's allowlist only for older middleware builds.
 5. **Pairing tags.** Read `from` (merchant hex pubkey) on `regby_content` and
    handle the new `regby_content_delivered` notice (`e` = the merchant's own
-   `request_regby_code`, `to` = customer hex pubkey). Both tags are
-   plaintext on the relay.
-6. **Code tag.** Replies about a code carry it in plaintext
-   ([protocol.md](protocol.md#pairing-and-code-tags-are-plaintext)). The app can
-   match on it, but `e` stays the reply linkage.
+   `request_regby_code`, `to` = customer hex pubkey, content = the merchant's
+   text as the customer received it). Both tags are plaintext on the relay.
+6. **Code tag.** The code travels only in the plaintext `regby_code` tag
+   ([protocol.md](protocol.md#pairing-and-code-tags-are-plaintext)). The app
+   reads it from the tag of `regby_code`, whose content is now the merchant's
+   own text sent back, and sends `request_regby_content` with content `""` and
+   the code in the tag: the broker drops one without the tag. `e` stays the
+   reply linkage.
+7. **Conflicts warn the merchant.** A customer who sends a code another
+   pubkey already redeemed, inside its minute, gets the plain
+   `regby_code_already_redeemed` failure. The merchant gets a
+   `regby_conflict`, besides the one `regby_content_delivered`, for every
+   such customer (`e` = their own request), with empty content and no `to`
+   tag. The merchant's app MUST show its own warning prominently: the
+   first to type a live code may be an onlooker who read it off the
+   merchant's screen, so the refused customer can be the real one.
+   Only the delivered notice is a match
+   ([spec.md, Match records](spec.md#match-records)).
+8. **Retry is safe.** The customer who got the content can send the same
+   `request_regby_content` again inside the code's minute and gets
+   `regby_content` again, with no new notice to the merchant.
+9. **NIP-17 is optional for this app.** The broker also accepts NIP-17 gift
+   wraps and answers each request in the spec it came in, so this app can
+   stay on kind 4 for events 1 to 5 and for event 6. A merchant's notices
+   come in the spec of its own code request. If the app moves to NIP-17,
+   its wraps must carry the real time, not a backdated one
+   ([spec.md, Envelopes](spec.md#envelopes)).
 
 ## Size
 
-The middleware's 4096-character limit is looser than the DM relays, which
-cap the ENCRYPTED content at 4 KB. NIP-04 (base64 plus the IV) adds about a
-third, and non-ASCII characters take more than one byte, so a content of
-roughly 3000 ASCII characters already fails at the relay. The POS should keep
-the plaintext well under that before minting, or the request (or the redeemed
-reply) is dropped by the relay.
+The DM relays refuse an event whose JSON is over 4096 bytes. The broker
+limits a text by its largest reply, `regby_content_delivered` as a NIP-17
+wrap, because the customer may be on NIP-17 even when this app is not: that
+allows 1025 ASCII characters, fewer with line breaks, quotes or backslashes
+(two bytes each once written as JSON) or non-ASCII text, whose characters
+take more bytes. A longer text gets no code and no reply. The POS should keep its
+text under that before minting ([protocol.md, Dedicated relays](protocol.md#dedicated-relays));
+a typical `defito://` invoice of 300 to 500 characters is well inside it.

@@ -15,7 +15,7 @@ import { nowSeconds } from './time.ts';
 import { errorMessage, logger } from './logger.ts';
 
 /** What a broker call site knows; id and time are filled in here. */
-export type AuditEntry = Pick<AuditRecord, 'event' | 'pubkey' | 'requestEvent'> &
+export type AuditEntry = Pick<AuditRecord, 'event' | 'pubkey' | 'requestEvent' | 'spec'> &
   Partial<Pick<AuditRecord, 'code' | 'content' | 'reason' | 'delivered'>>;
 
 export interface AuditSink {

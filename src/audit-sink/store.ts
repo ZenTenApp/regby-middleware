@@ -35,13 +35,15 @@ const COLUMNS: readonly Column[] = [
   { name: 'pubkey', type: 'text', required: true, value: (r) => r.pubkey,
     comment: 'Full hex pubkey: the merchant for code_issued, regby_busy, merchant_notified; the customer for redeem, redeem_refused, blacklisted/guessing.' },
   { name: 'request_event', type: 'text', required: true, value: (r) => r.requestEvent,
-    comment: 'Id of the inbound Nostr event this record answers (the merchant or customer request).' },
+    comment: 'Id of the inbound Nostr event this record answers (the merchant or customer request). For a NIP-17 request, the id of its inner kind 14 message, which replies name in their e tag.' },
+  { name: 'spec', type: 'text', required: false, value: (r) => r.spec,
+    comment: 'DM spec the reply or notice went out in: nip04 (kind 4) or nip17 (gift wrap). A reply uses its request\'s spec; a merchant_notified uses the spec the merchant requested the code in. Null on history from before NIP-17, all nip04.' },
   { name: 'code', type: 'text', required: false, value: (r) => r.code,
-    comment: 'The 8-digit code: issued (code_issued) or presented by the customer (redeem, redeem_refused, blacklisted/guessing). Null otherwise.' },
+    comment: 'The 8-digit code: issued (code_issued), presented by the customer (redeem, redeem_refused, blacklisted/guessing), or the one a merchant notice is about (merchant_notified). Null otherwise.' },
   { name: 'content', type: 'text', required: false, value: (r) => r.content,
-    comment: 'Full content as sent (any text, empty included), only for served requests: code_issued, regby_busy, redeem.' },
+    comment: 'Full content as sent (any text, empty included), only for served requests (code_issued, regby_busy, redeem) and for the delivered merchant_notified, which echoes it to the merchant. Null on a conflict notice, which carries no content.' },
   { name: 'reason', type: 'text', required: false, value: (r) => r.reason,
-    comment: 'Why the request was refused. redeem_refused: expired | redeemed | locked | not-found. blacklisted: guessing (older history: malicious). invalid_request (older history): malformed. Null for the rest.' },
+    comment: 'Why the request was refused. redeem_refused: expired | redeemed | locked | not-found. blacklisted: guessing (older history: malicious). invalid_request (older history): malformed. merchant_notified: conflict for the notice about a customer refused after the code was redeemed. redeem: repeat when the winner was served the content again inside the minute. Null for the rest.' },
   { name: 'delivered', type: 'boolean', required: false, value: (r) => r.delivered,
     comment: 'Did the reply reach at least one relay. false on redeem means the code was used up but the customer never got the content. Null when no reply was sent (blacklisted/guessing).' },
 ];
@@ -93,6 +95,7 @@ const CREATE_SQL = `
     PRIMARY KEY (id)
   );
   ${RENAMED_COLUMNS.map(([from, to]) => renameColumnSql(from, to)).join('\n  ')}
+  ALTER TABLE events ${COLUMNS.filter((c) => !c.required).map((c) => `ADD COLUMN IF NOT EXISTS ${c.name} ${c.type}`).join(', ')};
   ALTER TABLE events ${DROPPED_COLUMNS.map((c) => `DROP COLUMN IF EXISTS ${c}`).join(', ')};
   CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
   CREATE INDEX IF NOT EXISTS idx_events_code ON events(code);
