@@ -44,12 +44,12 @@
  * `redeemers`, so the merchant is notified once per customer (the winner's
  * `regby_content_delivered`, a `regby_conflict` for each refused one).
  * Its `notice_at` is that notice's `created_at`: one second past the later of
- * the attempt and the code's previous notice. Clients list events by
- * `created_at`, so the customer's own reply, dated at the attempt, always
- * lists before the notice it causes, and the notices keep the order their
- * customers arrived in even within one second. A customer already counted
- * gets no second notice. Rows are deleted with their code and wiped from
- * archives like the origin and `redeemed_by`.
+ * the customer's own reply and the code's previous notice. Clients list events
+ * by `created_at`, so the customer's reply always lists before the notice it
+ * causes, and the notices keep the order their customers arrived in even
+ * within one second. A customer already counted gets no second notice. Rows
+ * are deleted with their code and wiped from archives like the origin and
+ * `redeemed_by`.
  *
  * **Content stays for debugging**: a row keeps its content and origin until it is
  * deleted with the row, 72 h after issue, so the live file shows what every
@@ -95,9 +95,7 @@ export type RedeemFailureReason = 'not-found' | 'locked' | 'expired' | 'redeemed
  */
 export interface MerchantNotice {
   origin: CodeOrigin;
-  /** Unix seconds for the customer's own reply's `created_at`: the attempt. */
-  replyAt: number;
-  /** Unix seconds for the notice's `created_at`: past `replyAt`, strictly increasing per code. */
+  /** Unix seconds for the notice's `created_at`: past the customer's reply, strictly increasing per code. */
   at: number;
 }
 
@@ -115,7 +113,8 @@ export type RedeemResult =
 /** Shared surface of `CodeStore` and its rotating wrapper - the broker's seam. */
 export interface CodeStoreLike {
   mint(content: string, startedAt: number, origin: CodeOrigin): MintResult | null;
-  redeem(code: string, customerPubkey: string): RedeemResult;
+  /** `replyAt`: the customer's reply's `created_at`, which their notice lists after. */
+  redeem(code: string, customerPubkey: string, replyAt: number): RedeemResult;
   sweep(): void;
   readonly size: number;
   close(): void;
@@ -272,8 +271,9 @@ export class CodeStore implements CodeStoreLike {
          AND (content != '' OR ${HAS_ORIGIN_SQL}) AND expires_at > ?1`,
     );
     // Counts a customer once per code. A row comes back only for a pubkey not
-    // yet counted, stamped a second past both the attempt and the code's last
-    // notice; an aggregate over no rows still yields one, so the first is now + 1.
+    // yet counted, stamped a second past both the customer's reply and the
+    // code's last notice; an aggregate over no rows still yields one, so the
+    // first is the reply + 1.
     this.redeemerStmt = this.db.prepare(
       `INSERT OR IGNORE INTO redeemers (code, pubkey, notice_at)
          SELECT ?1, ?2, MAX(?3, COALESCE(MAX(notice_at), ?3)) + 1 FROM redeemers WHERE code = ?1
@@ -330,9 +330,10 @@ export class CodeStore implements CodeStoreLike {
    * header). Valid and unused → `ok`, and the code is consumed (single-use);
    * valid and used by this same customer → `ok` again, as a `repeat`. Inside
    * validity any other customer is also counted (see "Redeemers"), whether
-   * they won or were refused as `redeemed`.
+   * they won or were refused as `redeemed`, and their notice dated past
+   * `replyAt` (see `CodeStoreLike`), the attempt when omitted.
    */
-  redeem(code: string, customerPubkey: string): RedeemResult {
+  redeem(code: string, customerPubkey: string, replyAt?: number): RedeemResult {
     const row = this.selectStmt.get(code) as CodeRow | undefined;
     const now = this.now();
     // A row past the reuse window is gone, even before the sweep deletes it.
@@ -355,7 +356,7 @@ export class CodeStore implements CodeStoreLike {
       return { ok: true, content: row.content, origin, notice: null, repeat: true };
     }
     const won = row.redeemed_at === null && Number(this.consumeStmt.run(now, code, customerPubkey).changes) === 1;
-    const notice = this.countRedeemer(code, customerPubkey, now, origin);
+    const notice = this.countRedeemer(code, customerPubkey, replyAt ?? now, origin);
     return won
       ? { ok: true, content: row.content, origin, notice, repeat: false }
       : { ok: false, reason: 'redeemed', notice };
@@ -365,13 +366,13 @@ export class CodeStore implements CodeStoreLike {
   private countRedeemer(
     code: string,
     customerPubkey: string,
-    now: number,
+    replyAt: number,
     origin: CodeOrigin | null,
   ): MerchantNotice | null {
     // No merchant to notify, so no reason to keep the customer's pubkey either.
     if (origin === null) return null;
-    const counted = this.redeemerStmt.get(code, customerPubkey, now) as { notice_at: number } | undefined;
-    return counted ? { origin, replyAt: now, at: counted.notice_at } : null;
+    const counted = this.redeemerStmt.get(code, customerPubkey, replyAt) as { notice_at: number } | undefined;
+    return counted ? { origin, at: counted.notice_at } : null;
   }
 
   /** Drop rows, content and redeemers included, past the 72 h reuse window. */
@@ -644,9 +645,9 @@ export class RotatingCodeStore implements CodeStoreLike {
     return this.current.mint(content, startedAt, origin);
   }
 
-  redeem(code: string, customerPubkey: string): RedeemResult {
+  redeem(code: string, customerPubkey: string, replyAt?: number): RedeemResult {
     this.rotateIfNeeded();
-    return this.current.redeem(code, customerPubkey);
+    return this.current.redeem(code, customerPubkey, replyAt);
   }
 
   sweep(): void {

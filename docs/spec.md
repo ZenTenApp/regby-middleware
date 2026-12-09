@@ -420,7 +420,8 @@ about the conflict; the merchant tells them in person.
   `regby_code_already_redeemed` again, and the merchant no further notice.
 - The broker MUST date each notice at least one second after the customer's
   own reply (event 4 or the refusal), so clients that list by `created_at`
-  show the reply first.
+  show the reply first (see [Broker behavior](#broker-behavior) for the
+  reply itself).
 - The broker MUST date the notices of a code at least one second apart, in
   the order their customers arrived, even when two customers send the code in
   the same second.
@@ -434,6 +435,11 @@ The broker:
 - MUST subscribe to `kind:4` events with `#p` set to its own pubkey and `#i`
   set to `request_regby_code` and `request_regby_content`, and to `kind:1059`
   events with `#p` set to its own pubkey.
+- MUST date each reply at least one second after the `created_at` of the
+  request it answers, so clients that list by `created_at` show the request
+  first, and SHOULD clamp that `created_at` to its own clock first, so a
+  sender's clock running ahead cannot date the reply further ahead than
+  relays accept.
 - MUST answer each request in the envelope it came in, and MUST send event 5
   and every `regby_conflict` in the envelope of the merchant's event 1,
   whatever envelope the customers use.

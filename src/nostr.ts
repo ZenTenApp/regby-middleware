@@ -90,13 +90,8 @@ export function kind4Request(event: Event): InboundRequest {
 export interface ReplyOptions {
   /** Plaintext tags appended after the standard ones. */
   extraTags?: readonly string[][];
-  /**
-   * Unix seconds for `created_at`, which also anchors the NIP-40 expiration.
-   * Defaults to now. Set when the stamp carries meaning: a customer's reply
-   * listing before the merchant notice it causes, and a code's notices in
-   * arrival order.
-   */
-  createdAt?: number;
+  /** Unix seconds for `created_at`, which also anchors the NIP-40 expiration. */
+  createdAt: number;
 }
 
 export interface ReGBYTransport {
@@ -112,7 +107,7 @@ export interface ReGBYTransport {
    * NIP-17 reply's sender copy follows once the reply is out, best effort and
    * not awaited, so it never delays the next message in a flow.
    */
-  reply(target: ReplyTarget, intent: OutboundIntent, content: string, options?: ReplyOptions): Promise<boolean>;
+  reply(target: ReplyTarget, intent: OutboundIntent, content: string, options: ReplyOptions): Promise<boolean>;
   /** Open a gift wrap into the request it carries; null when it fails any check (see `openGiftWrap`). */
   unwrap(wrap: Event): InboundRequest | null;
   /** A request's content as plain text: NIP-04 decrypted, NIP-17 as it is. Throws when it does not decrypt. */
@@ -400,7 +395,7 @@ export function createTransport(
       return nip04.decrypt(secretKey, request.pubkey, request.content);
     },
 
-    async reply(target, intent, content, { extraTags = [], createdAt = nowSeconds() } = {}) {
+    async reply(target, intent, content, { extraTags = [], createdAt }) {
       // Raw outbound content before encryption (the carried content). Debug only.
       logger.debug('Outbound plaintext', {
         intent,

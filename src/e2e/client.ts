@@ -93,6 +93,8 @@ export class E2EClient {
   readonly secretKey = generateSecretKey();
   private readonly pool = new SimplePool();
   private readonly subs: { close: () => void }[] = [];
+  /** Each request's `created_at`, by the id its replies name. */
+  private readonly sent = new Map<string, number>();
 
   constructor(
     readonly name: string,
@@ -149,6 +151,7 @@ export class E2EClient {
         this.secretKey,
       );
       await this.publish(event);
+      this.sent.set(event.id, createdAt);
       return event.id;
     }
     const recipients = (options.extraRecipients ?? []).map((p) => ['p', p]);
@@ -156,7 +159,13 @@ export class E2EClient {
     const tags = [...head, ...recipients, ...extraTags, expiration];
     const rumor = rumorOf({ created_at: createdAt, tags, content }, this.pubkey);
     await this.publish(sealAndWrap(rumor, this.secretKey, this.broker, [expiration, CLIENT_TAG]));
+    this.sent.set(rumor.id, createdAt);
     return rumor.id;
+  }
+
+  /** The `created_at` of a request this client sent with `send`. */
+  sentAt(requestId: string): number | undefined {
+    return this.sent.get(requestId);
   }
 
   /**

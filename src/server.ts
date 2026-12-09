@@ -121,15 +121,6 @@ const CONFLICT_NOTICE: MerchantMessage = {
   record: { reason: 'conflict' },
 };
 
-/**
- * A customer's reply is dated at their attempt when a merchant notice follows,
- * so clients, which list by `created_at`, show the reply before the notice
- * (dated past it). With no notice there is nothing to order: publish time.
- */
-function replyTime(notice: MerchantNotice | null): Pick<ReplyOptions, 'createdAt'> {
-  return notice ? { createdAt: notice.replyAt } : {};
-}
-
 /** Single bucket key for the global (all-sender) limiters. */
 const GLOBAL_KEY = 'all';
 
@@ -292,18 +283,29 @@ export class ReGBYBroker {
   }
 
   /**
-   * Clamp a merchant event's `created_at` to the server clock so the code TTL
-   * anchor can't be abused: a future-dated stamp (would never expire) snaps to
-   * now; a stale stamp is capped to `now - skew`, which `loadConfig` keeps
-   * under the TTL so the code is still live when minted. Within tolerance the merchant value passes through, keeping the POS
-   * and server countdowns in sync.
+   * Clamp a request's `created_at` to the server clock, so a sender's stamp
+   * can't be abused where the broker builds on it. A future-dated stamp snaps
+   * to now: as a code's TTL anchor it would never expire, and a reply dated
+   * past it could land beyond what relays accept. A stale stamp is capped to
+   * `now - skew`, which `loadConfig` keeps under the TTL so a code is still
+   * live when minted. Within tolerance the sender's value passes through,
+   * keeping the POS and server countdowns in sync.
    */
-  private clampStart(createdAt: number): number {
+  private clampToClock(createdAt: number): number {
     const now = nowSeconds();
     const skew = this.config.clockSkewSeconds;
     if (createdAt > now + skew) return now;
     if (createdAt < now - skew) return now - skew;
     return createdAt;
+  }
+
+  /**
+   * A second past the request's (clamped) `created_at`, never before now:
+   * clients list by `created_at`, and a NIP-17 chat shows the sender's own
+   * copy of the request beside the reply, so a tie can list the reply first.
+   */
+  private replyTime(requestAt: number): number {
+    return Math.max(nowSeconds(), requestAt + 1);
   }
 
   private async dispatch(
@@ -312,6 +314,8 @@ export class ReGBYBroker {
     createdAt: number,
   ): Promise<void> {
     const from = target.recipientPubkey.slice(0, 12);
+    const requestAt = this.clampToClock(createdAt);
+    const replyAt = this.replyTime(requestAt);
     if (message.intent === 'request_regby_code') {
       // No reply past the ceiling: answering would publish one event per
       // flooded request, the very load the ceiling exists to stop.
@@ -319,17 +323,20 @@ export class ReGBYBroker {
         logger.warn('Global mint rate limit hit - dropping', { from });
         return;
       }
-      const minted = this.store.mint(message.content, this.clampStart(createdAt), {
+      const minted = this.store.mint(message.content, requestAt, {
         merchantPubkey: target.recipientPubkey,
         requestEvent: target.requestEventId,
         spec: target.spec,
       });
       if (!minted) {
         logger.warn('Mint failed (store full / no free code)', { size: this.store.size });
-        await this.answer(target, FAILURE_INTENT.busy, EMPTY_CONTENT, {
-          event: 'regby_busy',
-          content: message.content,
-        });
+        await this.answer(
+          target,
+          FAILURE_INTENT.busy,
+          EMPTY_CONTENT,
+          { event: 'regby_busy', content: message.content },
+          { createdAt: replyAt },
+        );
         return;
       }
       logger.info('Minted code', {
@@ -337,11 +344,13 @@ export class ReGBYBroker {
         expiresAt: minted.expiresAt,
       });
       // The merchant's own content back; the code rides in `CODE_TAG` only.
-      await this.answer(target, REPLY_INTENT.request_regby_code, message.content, {
-        event: 'code_issued',
-        code: minted.code,
-        content: message.content,
-      });
+      await this.answer(
+        target,
+        REPLY_INTENT.request_regby_code,
+        message.content,
+        { event: 'code_issued', code: minted.code, content: message.content },
+        { createdAt: replyAt },
+      );
       return;
     }
 
@@ -354,7 +363,8 @@ export class ReGBYBroker {
       return;
     }
 
-    const result = this.store.redeem(message.code, target.recipientPubkey);
+    // The reply's date goes in, so the merchant notice it causes lists after it.
+    const result = this.store.redeem(message.code, target.recipientPubkey, replyAt);
     if (!result.ok) {
       // A guess (see `GUESS_REASONS`) is a miss against the code space. Count
       // strikes per sender and blacklist a persistent guesser; return no reply
@@ -371,18 +381,17 @@ export class ReGBYBroker {
         from,
         reason: result.reason,
       });
-      const notice = result.reason === 'redeemed' ? result.notice : null;
       await this.answer(
         target,
         REDEEM_REFUSAL[result.reason],
         EMPTY_CONTENT,
         { event: 'redeem_refused', code: message.code, reason: result.reason },
-        replyTime(notice),
+        { createdAt: replyAt },
       );
       // A refused customer the merchant has not heard of yet: tell the
       // merchant, so they can see their code reached more than one key.
-      if (notice) {
-        await this.notifyMerchant(notice, message.code, CONFLICT_NOTICE);
+      if (result.reason === 'redeemed' && result.notice) {
+        await this.notifyMerchant(result.notice, message.code, CONFLICT_NOTICE);
       }
       return;
     }
@@ -398,7 +407,7 @@ export class ReGBYBroker {
       { event: 'redeem', code: message.code, content: result.content, ...(result.repeat ? { reason: 'repeat' } : {}) },
       {
         extraTags: result.origin ? [[FROM_TAG, result.origin.merchantPubkey]] : [],
-        ...replyTime(result.notice),
+        createdAt: replyAt,
       },
     );
     if (!delivered) {
@@ -422,9 +431,9 @@ export class ReGBYBroker {
   /**
    * Tell the merchant a customer sent their code, on the thread of their own
    * request: delivered (with the content, `to` the customer) for the one who
-   * got it, a bare conflict for each one refused after. Stamped with the
-   * store's `notice.at`, not publish time, so the notices of a code keep the
-   * order their customers arrived in, each listed after the customer's own reply.
+   * got it, a bare conflict for each one refused after. Dated the store's
+   * `notice.at`, so the notices of a code keep the order their customers
+   * arrived in, each listed after the customer's own reply.
    * Sent in the spec the merchant asked for the code in, whatever the customer's.
    */
   private async notifyMerchant(
@@ -463,7 +472,7 @@ export class ReGBYBroker {
     intent: OutboundIntent,
     content: string,
     fields: AuditFields,
-    options: ReplyOptions = {},
+    options: ReplyOptions,
   ): Promise<boolean> {
     const extraTags = options.extraTags ?? [];
     const tags = fields.code ? [[CODE_TAG, fields.code], ...extraTags] : extraTags;
