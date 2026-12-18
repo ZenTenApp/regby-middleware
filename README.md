@@ -210,3 +210,10 @@ VITE_REGBY_MIDDLEMAN_PUBKEY=<that pubkey> npm run dev
 | `src/audit-sink/` | Audit service: HTTP intake, Postgres history, retention |
 | `src/logger.ts`, `src/process.ts`, `src/time.ts` | JSON logging, process lifecycle, clocks |
 | `src/**/*.test.ts`, `src/audit.fixture.ts` | Tests, next to the code they cover; a shared audit record fixture |
+
+## License
+
+The code is released under the [MIT License](LICENSE).
+The ReGBY™ name and logo are trademarks of ZenTen and are not covered by the MIT License.
+See [TRADEMARKS.md](TRADEMARKS.md).
+
