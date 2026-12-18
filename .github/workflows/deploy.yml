@@ -1,28 +1,24 @@
 # Test, then deploy to the server: `main` to production, `staging` and
-# `staging-2` each to its own staging stack beside it. Knock the firewall open,
-# SSH in, fast-forward the branch's checkout to the tested commit and rebuild
-# with docker compose. Production's services (broker alone, or broker + audit
-# sink) are the server's call, through COMPOSE_FILE in its .env; a staging
-# branch always runs docker-compose.<branch>.yml (see docs/deployment.md).
+# `staging-2` each to its own staging stack beside it. SSH in, fast-forward the
+# branch's checkout to the tested commit and rebuild with docker compose.
+# Production's services (broker alone, or broker + audit sink) are the server's
+# call, through COMPOSE_FILE in its .env; a staging branch always runs
+# docker-compose.<branch>.yml (see docs/deployment.md).
 #
-# Secrets (Settings > Environments > production), shared by every deploy:
+# Repository secrets (Settings > Secrets and variables > Actions), shared by
+# every deploy:
 #   DEPLOY_HOST          server IP or hostname
 #   DEPLOY_USER          SSH user, in the docker group
 #   DEPLOY_SSH_KEY       private key for that user (ed25519, no passphrase)
-#   DEPLOY_KNOWN_HOSTS   pinned host key line(s): after knocking, run
-#                        `ssh-keyscan -p <ssh port> <host>` from a trusted machine
-#   DEPLOY_SSH_PORT      SSH port behind the knock
-#   DEPLOY_KNOCK_PORTS   knock sequence, space separated, in order (TCP)
+#   DEPLOY_KNOWN_HOSTS   pinned host key line(s): `ssh-keyscan -p <ssh port>
+#                        <host>` from a trusted machine, checked against the
+#                        server's own `ssh-keygen -lf` fingerprint
+#   DEPLOY_SSH_PORT      SSH port
 #   DEPLOY_PATH          absolute path of the repo checkout on the server
 #   DEPLOY_PATH_STAGING  the staging checkout, which a staging push deploys
 #                        instead
 #   DEPLOY_PATH_STAGING_2  the staging-2 checkout, the same for staging-2
 # Every checkout must differ from the others.
-# The port values are secrets on purpose: a knock sequence anyone with repo
-# read access can see no longer hides the SSH port.
-#
-# Server firewall: accept ESTABLISHED,RELATED before the knock rule, or the SSH
-# session drops when the knock window closes in the middle of a long build.
 name: Deploy
 
 on:
@@ -66,7 +62,6 @@ jobs:
       HOST: ${{ secrets.DEPLOY_HOST }}
       SSH_USER: ${{ secrets.DEPLOY_USER }}
       SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
-      KNOCK_PORTS: ${{ secrets.DEPLOY_KNOCK_PORTS }}
       # Every stack's checkout: the first step picks this branch's and checks
       # that no two stacks share one.
       PATH_MAIN: ${{ secrets.DEPLOY_PATH }}
@@ -79,10 +74,10 @@ jobs:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
-          # A missing secret is an empty string: fail here, by name, not as a
-          # silent no-op knock or an `ssh -p ""` error three attempts later.
+          # A missing secret is an empty string: fail here, by name, not as an
+          # `ssh -p ""` error three attempts later.
           : "${HOST:?DEPLOY_HOST not set}" "${SSH_USER:?DEPLOY_USER not set}" \
-            "${SSH_PORT:?DEPLOY_SSH_PORT not set}" "${KNOCK_PORTS:?DEPLOY_KNOCK_PORTS not set}" \
+            "${SSH_PORT:?DEPLOY_SSH_PORT not set}" \
             "${SSH_KEY:?DEPLOY_SSH_KEY not set}" "${KNOWN_HOSTS:?DEPLOY_KNOWN_HOSTS not set}"
           # Each branch's stack: its checkout, by secret, and its compose file,
           # empty for production, which keeps the server's own COMPOSE_FILE.
@@ -173,31 +168,21 @@ jobs:
           docker image prune -f >/dev/null
           REMOTE
 
-      - name: Knock and deploy
+      - name: Deploy
         run: |
-          knock() {
-            for port in $KNOCK_PORTS; do
-              # A SYN is all the knock daemon needs; the port itself stays closed.
-              # Keep -w at 1: a slower SYN retransmit could reorder the sequence.
-              nc -z -w 1 "$HOST" "$port" || true
-              sleep 0.5
-            done
-          }
-
-          # One knock, one connection per attempt: a second knock on a toggle
-          # sequence would close the port again. ssh exits 255 only when it
-          # can't connect or authenticate; any other code is the deploy
-          # script's own result and ends the step.
+          # ssh exits 255 only when it can't connect or authenticate, which a
+          # retry may get past; any other code is the deploy script's own
+          # result and ends the step. A rerun after a dropped session is safe:
+          # the fast-forward and `compose up` are both no-ops the second time.
           for attempt in 1 2 3; do
-            knock
             rc=0
             ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" \
               -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 \
               -o ServerAliveInterval=30 "$SSH_USER@$HOST" \
               bash -s -- "$DEPLOY_PATH" "$GITHUB_SHA" "$BRANCH" "$STACK_COMPOSE_FILE" < "$RUNNER_TEMP/deploy.sh" || rc=$?
             if [ "$rc" -ne 255 ]; then exit "$rc"; fi
-            echo "SSH not reachable (attempt $attempt), knocking again"
-            sleep 3
+            echo "SSH not reachable (attempt $attempt), retrying"
+            sleep 5
           done
-          echo "::error::SSH stayed closed after knocking"
+          echo "::error::SSH unreachable after 3 attempts"
           exit 1

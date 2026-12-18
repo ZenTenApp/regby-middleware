@@ -91,7 +91,7 @@ and are retried with backoff.
 Every push to `main` runs [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml):
 
 1. `npm ci`, `npm run typecheck`, `npm test` on GitHub's runner.
-2. Port-knock the server firewall, SSH in with a dedicated key.
+2. SSH in with a dedicated key, to a pinned host key.
 3. On the server: `git merge --ff-only <tested sha>` in the checkout, then
    `docker compose up -d --build`. Which services start is decided by
    `COMPOSE_FILE` in the server's `.env`.
@@ -116,31 +116,31 @@ branch under **Settings > Branches**, so a failing run blocks the merge.
 
 ### Secrets
 
-Set under **Settings > Environments > production**; staging deploys reuse
-them all except the path. Every path must differ from the others: the deploy
-refuses two stacks in one checkout.
+Set as repository secrets under **Settings > Secrets and variables >
+Actions**; staging deploys reuse them all except the path. Every path must
+differ from the others: the deploy refuses two stacks in one checkout.
 
 | secret | value |
 | --- | --- |
 | `DEPLOY_HOST` | server IP or hostname |
-| `DEPLOY_USER` | SSH user, in the `docker` group |
-| `DEPLOY_SSH_KEY` | private key for that user, ed25519, **no passphrase** |
-| `DEPLOY_KNOWN_HOSTS` | pinned host key, from `ssh-keyscan -p <port> <host>` run on a trusted machine after knocking |
-| `DEPLOY_SSH_PORT` | SSH port behind the knock |
-| `DEPLOY_KNOCK_PORTS` | knock sequence, space separated, TCP |
+| `DEPLOY_USER` | SSH user, in the `docker` group, not root |
+| `DEPLOY_SSH_KEY` | private key used only by CI, ed25519, **no passphrase**; its public half in that user's `~/.ssh/authorized_keys` |
+| `DEPLOY_KNOWN_HOSTS` | pinned host key, from `ssh-keyscan -p <port> <host>` run on a trusted machine, checked against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server |
+| `DEPLOY_SSH_PORT` | SSH port |
 | `DEPLOY_PATH` | absolute path of the checkout on the server |
 | `DEPLOY_PATH_STAGING` | absolute path of the [staging](#staging) checkout |
 | `DEPLOY_PATH_STAGING_2` | absolute path of the [staging-2](#staging-2) checkout |
 
 ### Server prerequisites for CI
 
-- The checkout must fetch from GitHub non-interactively. Use a read-only
+- The checkout must fetch from GitHub non-interactively. While the repo is
+  public, an HTTPS clone needs nothing more. A private repo needs a read-only
   deploy key without a passphrase, pinned to this repo:
   `git config core.sshCommand "ssh -i ~/.ssh/<deploy key> -o IdentitiesOnly=yes"`.
   Test it with `SSH_AUTH_SOCK= git fetch` so a forwarded agent can't hide a
   problem.
-- The firewall must accept `ESTABLISHED,RELATED` before the knock rule, or a
-  long build drops the SSH session when the knock window closes.
+- Every checkout belongs to `DEPLOY_USER`: clone as that user, or git refuses
+  the fetch as "dubious ownership".
 - Each checkout must stay on its branch (`main`, `staging` or `staging-2`)
   with no local commits; the fast-forward refuses a diverged tree and fails
   the deploy.
