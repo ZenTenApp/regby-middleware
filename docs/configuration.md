@@ -34,7 +34,7 @@ loudly instead of running half configured. Integers must be positive.
 
 Boot checks: `CLOCK_SKEW < CODE_TTL`, `CODE_RETAIN >= CODE_TTL`,
 `CODE_RETAIN + CLOCK_SKEW <= 259200` (72 h), and
-`EVENT_EXPIRY <= 259200` (the DM relays reject events stamped further out).
+`EVENT_EXPIRY <= 259200` (72 h, the spec's limit on `expiration`).
 
 The 72 h reuse window (a code number is never reissued within 72 h of its last
 issue) is a constant, `CODE_REUSE_SECONDS` in `src/store.ts`, not a setting.

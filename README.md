@@ -132,8 +132,9 @@ about 75 s. They enforce what the broker depends on in dm1 and dm2: NIP-42
 AUTH, a kind 4 served only to its author and `p` and a wrap only to its `p`,
 an unauthenticated read refused as dm1 refuses it (`CLOSED auth-required:`) or
 answered as dm2 does (a bare EOSE that stays deaf), a `client` tag on every
-write, 4096 bytes per event, expiration at most 72 h out and honoured, kind 5
-refused.
+write, 4096 bytes per event, expiration honoured, kind 5 refused. They also
+refuse an expiration over 72 h out, which the real relays do not, to catch a
+reply past the spec's limit.
 
 It covers every merchant/customer spec pairing (NIP-04 and NIP-17), several
 customers and a retry in the other spec, codes by age, guessing and the

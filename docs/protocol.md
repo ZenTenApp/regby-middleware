@@ -300,7 +300,7 @@ redeem limit.
 
 ReGBY runs on operator-run DM relays (`wss://dm1.zentext.me`,
 `wss://dm2.nostr.box`, `wss://dm3.npub.cx`). They require AUTH and a `client`
-tag, cap NIP-40 expiration at 72 h, and refuse an event whose JSON is over
+tag, honour NIP-40 expiration, and refuse an event whose JSON is over
 4096 bytes (`blocked: event exceeds size limit`).
 
 | relay | software | kind 1059 (NIP-17), probed 2026-11-29 |

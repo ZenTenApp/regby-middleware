@@ -22,7 +22,8 @@ payload is a `defito://` payment request.
 - **merchant**: the user who sends the text.
 - **customer**: the user who types the code and receives the text.
 - **broker**: the service that mints and redeems codes. Its public key is
-  published by its operator.
+  published by its operator, in more than one place
+  ([The broker's key](#the-brokers-key)).
 - **code**: exactly eight decimal digits.
 - **match**: a successful redeem. After it, merchant and customer know each
   other's public keys.
@@ -153,6 +154,7 @@ Event 3 as NIP-17, from the outside in:
     ["p", "<broker>"],
     ["i", "request_regby_content"],
     ["regby_code", "42891337"],
+    ["regby_nonce", "<random hex>"],
     ["expiration", "1750838370"]
   ],
   "content": "",
@@ -191,6 +193,7 @@ ReGBY-specific tags:
 | tag | value | on |
 | --- | --- | --- |
 | `regby_code` | the code | events 2, 3, 4 and 5, `regby_conflict`, and every failure except `regby_code_busy`. SHOULD on event 6. |
+| `regby_nonce` | 16 random bytes as hex, fresh for each event | events 1 and 3, see [Client behavior](#client-behavior) |
 | `from` | merchant pubkey | event 4 |
 | `to` | customer pubkey | event 5 |
 
@@ -244,6 +247,7 @@ Event 1, merchant to broker:
   "tags": [
     ["p", "<broker>"],
     ["i", "request_regby_code"],
+    ["regby_nonce", "<random hex>"],
     ["expiration", "1750838340"],
     ["client", "<merchant client>"]
   ],
@@ -283,7 +287,8 @@ Event 3, customer to broker:
     ["i", "request_regby_content"],
     ["expiration", "1750838370"],
     ["client", "<customer client>"],
-    ["regby_code", "42891337"]
+    ["regby_code", "42891337"],
+    ["regby_nonce", "<random hex>"]
   ],
   "content": "",
   "id": "<event 3 id>"
@@ -440,6 +445,10 @@ The broker:
   first, and SHOULD clamp that `created_at` to its own clock first, so a
   sender's clock running ahead cannot date the reply further ahead than
   relays accept.
+- MUST handle each request id once, dropping an event whose id it has handled
+  (a relay's re-delivery) and, under NIP-17, a wrap whose message id it has
+  handled (the same message wrapped again). It MUST NOT require
+  `regby_nonce`: clients that predate it still work.
 - MUST answer each request in the envelope it came in, and MUST send event 5
   and every `regby_conflict` in the envelope of the merchant's event 1,
   whatever envelope the customers use.
@@ -466,6 +475,48 @@ The broker:
   stop answering a sender after repeated `regby_code_not_found` or
   `regby_code_locked` answers.
 
+## The broker's key
+
+A client trusts the broker's key with every text it sends, so the operator
+publishes it in places run by different parties, and a client takes it only
+when enough of them agree. The public broker's sources:
+
+| source | kind | the key |
+| --- | --- | --- |
+| `regby@regby.org` | NIP-05 | `names.regby` in `https://regby.org/.well-known/nostr.json?name=regby` |
+| `regby@nostr.box` | NIP-05 | `names.regby` in `https://nostr.box/.well-known/nostr.json?name=regby` |
+| `npub1jttzggaszvtnky6mdkh89934ss9230xkddrzzkz0tw8yd5ksuryq2pvu3x` | profile | the one key in the `about` of its newest `kind:0`, as an npub or 64 lowercase hex, on `wss://purplepag.es`, `wss://relay.primal.net` and `wss://relay.snort.social` |
+
+A staging broker publishes the same way under `regby-staging@regby.org`,
+`regby-staging@nostr.box` and the profile
+`npub12qu4lrvzgahv5lmsn8pdx20fysz206fh2ga2fmd75kxehrhlluyqvq43tu`.
+
+Clients:
+
+- SHOULD ask every source once per session, all at once, and hold the key in
+  memory only. A pinned or cached key outlives the sources that named it.
+- MUST use a key only once at least 2 sources name it and no other key could
+  still reach 2 when the sources not yet answered do. A source that has not
+  answered within a few seconds counts as failed.
+- MUST NOT talk to any broker when sources name different keys and no key
+  meets the rule above, and SHOULD tell the user the broker cannot be
+  verified. Too few answers stop the client the same way.
+- MUST count sources run by the same party once: two NIP-05 names on one
+  domain are one web server.
+- SHOULD warn the user, and MAY go on, when a source names another key than
+  the one 2 sources agree on: that source is stale or compromised.
+- SHOULD warn the user, and MAY go on, when a source fails while 2 others
+  agree on a key: that source is down or broken, and one more failure could
+  stop the client.
+- MUST read a NIP-05 source without following redirects, and accept only 64
+  lowercase hex.
+- MUST read a profile source from its newest `kind:0` signed by the profile's
+  key, checking the signature, never from an older one; its `about` MUST name
+  exactly one key, as an npub or as 64 lowercase hex not part of a longer run.
+  The same key written twice, either way, counts once.
+
+`@regby/sdk/broker-key` does all of this.
+
 ## Client behavior
 
 All clients:
@@ -477,6 +528,11 @@ All clients:
   shows neither, so they MUST subscribe to `kind:1059` with `#p` set to their
   own pubkey and accept a message only if its seal is signed by the broker and
   its `e` tag names their request.
+- MUST put a fresh `regby_nonce` tag on each event 1 and event 3. Without
+  it, the same request sent again within a second repeats its id (always
+  under NIP-17, under NIP-04 when the content is `""`). The broker drops it
+  as handled, and the client reads the earlier reply: a regenerated code
+  comes back as the old one.
 
 Merchant clients:
 
@@ -613,6 +669,41 @@ equals the event's `pubkey`.
 The `pubkey` is covered by the signature; the tag is whatever the sender wrote.
 Both MUST match, so copying someone else's code gains nothing.
 
+## Reports to the operator
+
+A client MAY tell the broker's operator what went wrong in front of a user.
+The broker takes no part in it: a report goes to the operator's Guardian
+profile, the third source in [The broker's key](#the-brokers-key).
+
+| property | value |
+| --- | --- |
+| sender | a throwaway key the client makes for its reports, never the user's: a report names no one |
+| recipient | the Guardian of the broker the client talks to: the public one's, or staging's |
+| envelope | NIP-17: a `kind:14` message in a gift wrap, as in [Envelopes](#envelopes) |
+| route | relays from the Guardian's `kind:10050` that take gift wraps |
+| content | plain text: what happened and whether the user can still use ReGBY, in which step, which relays failed and why; for a broker key problem, each source in order and the key it named, as hex and npub; the app and SDK versions, the time |
+| tags | on the message: `p` (the Guardian) and `expiration`. On the wrap: `p`, `expiration`, `client`. No `i` tag: it is not a ReGBY intent. |
+| `expiration` | 10 days after `created_at` |
+
+Clients that send reports:
+
+- MUST NOT put the text, the code, a secret key, the user's pubkey or the
+  other side's pubkey in one. A warning about a code names event 1's id
+  instead.
+- MUST seal reports with a throwaway key, never the user's signer: a report
+  then asks the user for nothing and ties no pubkey to an error.
+- SHOULD tell the user that problems are reported.
+- MUST NOT delay or change what the user sees for a report, and SHOULD send
+  the same one once.
+- SHOULD leave out what the user did themselves (a mistyped code, a text too
+  long) and refused codes, which the broker records.
+- SHOULD log in to the relays (NIP-42) under a fresh throwaway key each time,
+  not the sender's, so a relay cannot tie one report to another.
+
+A Guardian MUST treat a report as untrusted input: anyone can send it one.
+
+`@regby/sdk/guardian` does the client's part.
+
 ## Relays
 
 Under NIP-04, ReGBY tags, including live codes, are readable by relays.
@@ -629,11 +720,15 @@ On a relay without the first rule, anyone could read the code from a NIP-04
 event 2 and redeem it before the customer. A broker MUST NOT use such a relay.
 
 The reference relays are `wss://dm1.zentext.me`, `wss://dm2.nostr.box` and
-`wss://dm3.npub.cx`. They require a `client` tag, cap `expiration` at 72
-hours, and refuse an event whose JSON is over 4096 bytes. dm1 and dm2 take
+`wss://dm3.npub.cx`. They require a `client` tag, honour `expiration`,
+and refuse an event whose JSON is over 4096 bytes. dm1 and dm2 take
 `kind:1059`; dm3 takes it only from a client logged in as the wrap's author,
 which a one-time key never is, so NIP-17 travels on dm1 and dm2 (probed
 2026-11-29).
+
+A [report to the operator](#reports-to-the-operator) asks for 10 days, past
+the 72 hours of requests and replies. A relay that carries reports MUST take a
+`kind:1059` with an `expiration` that far out.
 
 **Text limit.** The 4096 bytes bound the text through its largest reply,
 event 5 as a NIP-17 wrap: encrypted twice and padded in steps by NIP-44, it
@@ -647,6 +742,10 @@ would not fit. Clients SHOULD run the same check before sending.
 
 ## Security considerations
 
+- **The broker's key is voted.** One compromised web server or profile can
+  neither swap the key nor, alone, block clients; two that collude can swap
+  it. Each source fails differently: a domain through its DNS, TLS or web
+  server, the profile through its secret key.
 - **The broker sees the text.** It stores the plaintext until the code ages
   out, so a compromised broker could serve different text. Recipients MUST
   validate it.
