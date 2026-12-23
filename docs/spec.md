@@ -721,10 +721,10 @@ event 2 and redeem it before the customer. A broker MUST NOT use such a relay.
 
 The reference relays are `wss://dm1.zentext.me`, `wss://dm2.nostr.box` and
 `wss://dm3.npub.cx`. They require a `client` tag, honour `expiration`,
-and refuse an event whose JSON is over 4096 bytes. dm1 and dm2 take
-`kind:1059`; dm3 takes it only from a client logged in as the wrap's author,
-which a one-time key never is, so NIP-17 travels on dm1 and dm2 (probed
-2026-11-29).
+and refuse an event whose JSON is over 4096 bytes. dm2 and dm3 take
+`kind:1059`. Until its configuration is fixed, dm1 takes it only from a
+client logged in as the wrap's author, which a one-time key never is (probed
+2026-12-23).
 
 A [report to the operator](#reports-to-the-operator) asks for 10 days, past
 the 72 hours of requests and replies. A relay that carries reports MUST take a

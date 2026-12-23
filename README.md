@@ -128,9 +128,9 @@ npm run dev:audit-sink    # in a second terminal
 `npm run e2e` starts a broker in-process with a fresh throwaway key, 12 s
 codes and a temporary store, and drives it with fresh client keys. By default
 it runs on two mock relays in the same process (`src/e2e/mock-relay.ts`),
-about 75 s. They enforce what the broker depends on in dm1 and dm2: NIP-42
+about 75 s. They enforce what the broker depends on in the DM relays: NIP-42
 AUTH, a kind 4 served only to its author and `p` and a wrap only to its `p`,
-an unauthenticated read refused as dm1 refuses it (`CLOSED auth-required:`) or
+an unauthenticated read refused as dm1 and dm3 refuse it (`CLOSED auth-required:`) or
 answered as dm2 does (a bare EOSE that stays deaf), a `client` tag on every
 write, 4096 bytes per event, expiration honoured, kind 5 refused. They also
 refuse an expiration over 72 h out, which the real relays do not, to catch a
@@ -165,12 +165,13 @@ branches.
 ### On the real relays (manual)
 
 The mocks cannot notice a real relay changing its rules. Before a release
-that touches envelopes, tags or relay settings, run the same checks on dm1 and
-dm2:
+that touches envelopes, tags or relay settings, run the same checks on the
+relays that take both envelopes, dm2 and dm3 (dm1 refuses gift wraps until
+its config is fixed):
 
 ```bash
-E2E_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run e2e            # about 2 min
-E2E_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run e2e -- --slow  # also waits for replies to expire
+E2E_RELAYS=wss://dm2.nostr.box,wss://dm3.npub.cx npm run e2e            # about 2 min
+E2E_RELAYS=wss://dm2.nostr.box,wss://dm3.npub.cx npm run e2e -- --slow  # also waits for replies to expire
 ```
 
 It never touches the staging or production broker, and its events expire
@@ -184,7 +185,7 @@ throwaway key, then point regby-web at its pubkey:
 # regby-middleware: a fresh key, no audit sink, a temporary store
 export REGBY_PRIVATE_KEY=$(node -e "import('nostr-tools/pure').then(({generateSecretKey})=>import('nostr-tools/utils').then(({bytesToHex})=>console.log(bytesToHex(generateSecretKey()))))")
 REGBY_EXPECTED_PUBKEY= REGBY_AUDIT_URL= REGBY_DB_PATH=/tmp/regby-local.db \
-  REGBY_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run dev
+  REGBY_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box,wss://dm3.npub.cx npm run dev
 # its pubkey is in the "regby-middleware booting" line
 
 # regby-web

@@ -303,11 +303,14 @@ ReGBY runs on operator-run DM relays (`wss://dm1.zentext.me`,
 tag, honour NIP-40 expiration, and refuse an event whose JSON is over
 4096 bytes (`blocked: event exceeds size limit`).
 
-| relay | software | kind 1059 (NIP-17), probed 2026-11-29 |
-| --- | --- | --- |
-| dm1.zentext.me | ORLY 0.66.0 | accepted from any author; served only to the AUTHed `p` recipient, stored and live |
-| dm2.nostr.box | nostr-rs-relay 0.9.0 | the same |
-| dm3.npub.cx | bkind (ZenTenApp/bkind, Khatru) | only from a client AUTHed as the wrap's author, which a one-time key never is; reads restricted the same way. Left as it is: NIP-17 travels on dm1 and dm2 |
+| relay | software | kind 1059 (NIP-17) | probed |
+| --- | --- | --- | --- |
+| dm1.zentext.me | bkind (ZenTenApp/bkind, Khatru) | only from a client AUTHed as the wrap's author, which a one-time key never is: its config sets `require_auth` on kind 1059, against bkind's own DM-relay guide. Still listed for NIP-17, to take wraps once that is fixed | 2026-12-23 |
+| dm2.nostr.box | nostr-rs-relay 0.9.0 | accepted from any author; served only to the AUTHed `p` recipient, stored and live | 2026-11-29 |
+| dm3.npub.cx | ORLY 0.66.0 | accepted from any author after AUTH; stored ones served only to the `p` recipient | 2026-12-23 |
+
+dm1 and dm3 swapped software after 2026-11-29, when dm1 ran ORLY and dm3
+bkind.
 
 **Text limit.** The 4096 bytes are what bounds a text, through its largest
 reply: `regby_content_delivered` as a NIP-17 wrap is encrypted twice and
@@ -329,7 +332,7 @@ AUTH. The plaintext tags above are private because of this rule alone.
 Probed 2026-10-20 with throwaway keys (author A, recipient B, stranger C, all
 AUTHed) on a kind 4 from A to B carrying a `regby_code` tag:
 
-| read | dm1.zentext.me | dm2.nostr.box |
+| read | dm1.zentext.me (then ORLY) | dm2.nostr.box |
 | --- | --- | --- |
 | stored, by A or B | served | served |
 | stored, by C, filtered by author or by exact event id | nothing | nothing |
@@ -338,8 +341,12 @@ AUTHed) on a kind 4 from A to B carrying a `regby_code` tag:
 | without AUTH | refused or empty | refused or empty |
 
 C also saw none of the staging or production brokers' replies. `dm3.npub.cx`
-did not resolve at the time and is unverified. Re-run the probe before adding
-or changing a relay.
+did not resolve at the time. Re-probed 2026-12-23 after the software swap,
+stored events only, on a kind 4 and a kind 1059 from A to B: on dm1 and dm3
+B is served, C gets nothing, and a read without AUTH is refused. dm1 also
+refuses any filter not pinned to the reader's own key in `authors` or `#p`.
+Live subscriptions on dm1 and dm3 are not re-probed. Re-run the probe before
+adding or changing a relay.
 
 ## Safeguards
 
@@ -367,8 +374,9 @@ or changing a relay.
 
 ## Known open points
 
-- dm3 refuses NIP-17 wraps (see [Dedicated relays](#dedicated-relays)), so a
-  NIP-17 message has two relays, not three.
+- dm1 refuses NIP-17 wraps until its config is fixed (see
+  [Dedicated relays](#dedicated-relays)), so a NIP-17 message lands on dm2
+  and dm3 only.
 - Texts are limited to what fits one relay event once wrapped, 1025 ASCII
   characters (fewer with line breaks, quotes or non-ASCII text), for NIP-04
   merchants too. Longer ones need the relays' size cap

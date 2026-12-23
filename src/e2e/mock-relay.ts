@@ -1,9 +1,11 @@
 /**
  * A stand-in for the dedicated DM relays, in process, so the end-to-end run
  * needs no network and can gate a pull request. It enforces what the broker
- * depends on, as the probes of 2026-11-29 found it on dm1 and dm2:
- *   - NIP-42: a challenge on connect; reads and writes need a logged-in key.
- *   - an unauthenticated read refused the way dm1 (ORLY) refuses it, `CLOSED
+ * depends on, as the probes of 2026-11-29 and 2026-12-23 found it on the DM
+ * relays:
+ *   - NIP-42: a challenge on connect (dm1 sends its own only once asked to
+ *     read or write); reads and writes need a logged-in key.
+ *   - an unauthenticated read refused the way dm1 and dm3 refuse it, `CLOSED
  *     auth-required:`, or answered the way dm2 (nostr-rs-relay) does, a plain
  *     EOSE on a subscription that stays deaf (`UnauthedRead`).
  *   - a kind 4 served only to its author and `p`, a kind 1059 only to its `p`.
