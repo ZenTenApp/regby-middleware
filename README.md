@@ -1,12 +1,15 @@
 # regby-middleware
 
-Nostr broker for **ReGBY**: one-time 8-digit codes for the ZenTenPay
-wallet.
+Nostr broker for **ReGBY**, an open protocol any app can use: one-time 8-digit
+codes that pair two users and can hand a short text from one to the other. The
+protocol is defined in [docs/spec.md](docs/spec.md).
 
-A merchant sends the broker any text (typically a `defito://` payment
-request) in an encrypted Nostr DM and gets back an 8-digit code. The customer
-types the code into their wallet, which sends it to the broker and receives
-the merchant's text. The broker then tells each side who the other was.
+A merchant sends the broker any text (a note, a link, a payment request, or
+nothing, just to pair) in an encrypted Nostr DM and gets back an 8-digit code.
+The customer types the code into their app, which sends it to the broker and
+receives the merchant's text. The broker then tells each side who the other
+was. *Merchant* and *customer* are the spec's role names: the user who shows
+the code and the user who types it.
 
 ```mermaid
 sequenceDiagram
@@ -35,8 +38,8 @@ sequenceDiagram
 
 Events 1 to 5 go through the broker. Event 6 does not: after the match the
 two users message each other directly, and the customer's client tags its
-message (in the payment case, the `defifrom://` confirmation) with the code,
-so the merchant can tell it apart from a stranger's. Details:
+message (a reply, or a payment confirmation) with the code, so the merchant
+can tell it apart from a stranger's. Details:
 [docs/spec.md, After the match](docs/spec.md#after-the-match).
 
 The code never travels in a message's content, only in its plaintext
@@ -54,8 +57,8 @@ Every message is an encrypted DM, NIP-17 (recommended) or NIP-04, on
 dedicated DM relays that serve a DM only to its recipient (and a kind 4 to its
 author) ([Read access](docs/protocol.md#read-access)). The broker answers each
 request in the spec it came in, so a merchant and a customer never need to
-share one ([Two DM specs](docs/protocol.md#two-dm-specs)). The broker holds **no funds and
-no wallet keys**, only its own Nostr key, and never interprets the content it
+share one ([Two DM specs](docs/protocol.md#two-dm-specs)). The broker holds **no user keys and
+no funds**, only its own Nostr key, and never interprets the content it
 carries: validating it is the recipient's job.
 
 ## Documentation
@@ -69,7 +72,7 @@ carries: validating it is the recipient's job.
 | [docs/deployment.md](docs/deployment.md) | Containers, audit sink setup, CI deploy, operations, backups, upgrades |
 | [docs/audit-events.md](docs/audit-events.md) | The audit table: columns, events, reasons |
 | [docs/audit-queries.sql](docs/audit-queries.sql) | Ready-made audit queries |
-| [docs/recipient-checks.md](docs/recipient-checks.md) | Content checks the app must do, now that the broker does none |
+| [docs/recipient-checks.md](docs/recipient-checks.md) | Content checks every app must do: the broker does none |
 
 ## Quick start
 
@@ -81,10 +84,11 @@ cp .env.example .env      # set REGBY_PRIVATE_KEY and REGBY_RELAYS
 npm run dev               # broker, restarts on change
 ```
 
-The boot log prints the broker's `pubkey`: the app must hardcode the same
-value as `REGBY_MIDDLEMAN_PUBKEY`. Set `REGBY_EXPECTED_PUBKEY` to have the
-broker check it. Use a separate key for local runs, or the local broker will
-answer production traffic on the shared relays.
+The boot log prints the broker's `pubkey`, which must be the key its operator
+publishes ([docs/spec.md, The broker's key](docs/spec.md#the-brokers-key)).
+Set `REGBY_EXPECTED_PUBKEY` to have the broker check it. Use a separate key for
+local runs, or the local broker will answer production traffic on the shared
+relays.
 
 `REGBY_RELAYS` must only list relays with that read rule. Codes ride in
 plaintext tags, so on a public relay any reader can see a live code and redeem
@@ -216,6 +220,6 @@ VITE_REGBY_MIDDLEMAN_PUBKEY=<that pubkey> npm run dev
 ## License
 
 The code is released under the [MIT License](LICENSE).
-The ReGBY™ name and logo are trademarks of ZenTen and are not covered by the MIT License.
+The ReGBY™ name and logo are trademarks of ZenTenApp and are not covered by the MIT License.
 See [TRADEMARKS.md](TRADEMARKS.md).
 

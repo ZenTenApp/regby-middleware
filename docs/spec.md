@@ -14,12 +14,14 @@ then learn each other's public key.
 All messages are encrypted direct messages, either
 [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) (recommended)
 or [NIP-04](https://github.com/nostr-protocol/nips/blob/master/04.md); see
-[Envelopes](#envelopes). The broker does not interpret the text. The usual
-payload is a `defito://` payment request.
+[Envelopes](#envelopes). The broker does not interpret the text: it can be a
+note, a link, a payment request, or empty, in which case the code only pairs
+the two users. Any application can use ReGBY.
 
 ## Terms
 
-- **merchant**: the user who sends the text.
+- **merchant**: the user who requests and shows the code, and sends the text
+  if there is one.
 - **customer**: the user who types the code and receives the text.
 - **broker**: the service that mints and redeems codes. Its public key is
   published by its operator, in more than one place
@@ -27,6 +29,8 @@ payload is a `defito://` payment request.
 - **code**: exactly eight decimal digits.
 - **match**: a successful redeem. After it, merchant and customer know each
   other's public keys.
+
+The role names come from payments, ReGBY's first use; they fit any exchange.
 
 ## Flow
 
@@ -44,7 +48,7 @@ payload is a `defito://` payment request.
    as a warning, and the exchange starts over with a new code; see
    [Several customers](#several-customers).
 6. *Optional.* Customer to merchant, directly: the customer's first message to
-   the merchant after the match, for example a `defifrom://` payment
+   the merchant after the match, for example a reply to the text or a payment
    confirmation, tagged with the code so the merchant can recognise the
    sender. See [Event 6](#event-6).
 
@@ -251,7 +255,7 @@ Event 1, merchant to broker:
     ["expiration", "1750838340"],
     ["client", "<merchant client>"]
   ],
-  "content": "defito://base/0x075e…&amount=EURC:1.00&order_id=9f2c…&valid_until=1750580100",
+  "content": "Hi, it's Ana. The photos from Saturday: https://example.com/album/9f2c…",
   "id": "<event 1 id>"
 }
 ```
@@ -271,7 +275,7 @@ Event 2, broker to merchant:
     ["client", "regby-middleware"],
     ["regby_code", "42891337"]
   ],
-  "content": "defito://base/0x075e…&amount=EURC:1.00&order_id=9f2c…&valid_until=1750580100"
+  "content": "Hi, it's Ana. The photos from Saturday: https://example.com/album/9f2c…"
 }
 ```
 
@@ -311,7 +315,7 @@ Event 4, broker to customer:
     ["regby_code", "42891337"],
     ["from", "<merchant>"]
   ],
-  "content": "defito://base/0x075e…&amount=EURC:1.00&order_id=9f2c…&valid_until=1750580100"
+  "content": "Hi, it's Ana. The photos from Saturday: https://example.com/album/9f2c…"
 }
 ```
 
@@ -331,7 +335,7 @@ Event 5, broker to merchant:
     ["regby_code", "42891337"],
     ["to", "<customer>"]
   ],
-  "content": "defito://base/0x075e…&amount=EURC:1.00&order_id=9f2c…&valid_until=1750580100"
+  "content": "Hi, it's Ana. The photos from Saturday: https://example.com/album/9f2c…"
 }
 ```
 
@@ -560,8 +564,9 @@ Customer clients:
 - On `regby_code_already_redeemed`, SHOULD tell the user someone else
   redeemed the code first and ask the merchant for a new code. The user
   SHOULD NOT go on with the exchange.
-- MUST treat the text as untrusted input and validate it. For a payment
-  request, the user confirms recipient and amount before signing anything.
+- MUST treat the text as untrusted input and validate it before acting on it:
+  check a link before opening it, and for a payment request let the user
+  confirm recipient and amount before signing anything.
 
 ## After the match
 
@@ -578,19 +583,18 @@ in it.
 **Event 6 is the customer's direct message to the merchant about the exchange,
 tagged with the code.**
 
-In the payment case it is the `defifrom://` payment confirmation: the
-customer has paid the request it received in event 4, and once the payment
-confirms on chain, its wallet tells the merchant what was sent. Any other
-message about the same exchange works the same way.
+It can be any message about the exchange: a reply to the text or, when the
+text was a payment request, the confirmation the customer's application sends
+once the payment settles.
 
 | property | value |
 | --- | --- |
 | sender | the customer |
 | recipient | the merchant, that is the `from` of event 4 |
 | route | directly, on relays both users read. Not through the broker. |
-| when | whenever the customer's application has something to send about the exchange, for example once a payment confirms |
+| when | whenever the customer's application has something to send about the exchange |
 | envelope | NIP-17: a `kind:14` message in a gift wrap, as in [Envelopes](#envelopes) |
-| content | defined by the application, for example a `defifrom://` confirmation. ReGBY does not read or change it. |
+| content | defined by the application, for example a reply or a payment confirmation. ReGBY does not read or change it. |
 | tags | on the message: `p` (the merchant), `["regby_code", <code>]` and `expiration`. On the wrap: `p`, `expiration`, `client`. |
 
 It carries no `i` tag: it is not addressed to the broker and is not a ReGBY
@@ -607,7 +611,7 @@ merchant serving the same customer twice cannot tell which exchange a message
 is about. The tag names the exchange; the merchant checks it against the
 [match record](#match-records) it saved on event 5.
 
-Example, a payment confirmation (the message inside the wrap):
+Example, a reply (the message inside the wrap):
 
 ```json
 {
@@ -619,7 +623,7 @@ Example, a payment confirmation (the message inside the wrap):
     ["regby_code", "42891337"],
     ["expiration", "1750838490"]
   ],
-  "content": "defifrom://base/0x075e…&amount=EURC:1.00&order_id=9f2c…&tx=0xb9f9…&nostr=npub1…"
+  "content": "Got them, thanks!"
 }
 ```
 
@@ -627,7 +631,7 @@ Rules for the customer client:
 
 - It SHOULD add the `regby_code` tag to event 6.
 - It MUST add the tag only when the recipient is the `from` of event 4. The
-  text may name someone else (an invoice's `nostr=` field, for example), and a
+  text may name someone else (a pubkey in a payment request, for example), and a
   user who never minted the code has no record of it.
 - The value MUST be the code from its own event 3 that event 4 answered.
 - It SHOULD leave the tag out when the message goes to relays that do not meet

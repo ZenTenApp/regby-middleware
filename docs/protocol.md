@@ -1,19 +1,18 @@
 # Protocol and behaviour
 
-ReGBY is a **transport**. A merchant encrypts any text to the broker's npub
-(a `defito://` payment request, anything else, or nothing at all). The broker
+ReGBY is a **transport**. A merchant sends the broker any text, encrypted to
+its npub (a note, a link, a payment request), or nothing at all. The broker
 never reads it: it mints an 8-digit code and returns it, tagged on the
 merchant's own content. A customer redeems the code; the broker returns the
 original content, then **pairs the two peers**: the customer learns who the
 content came from (`from`), the merchant who received it (`to`).
 
-A `defifrom://` payment confirmation never passes through here. It goes
-straight to the npub named in the invoice it answers. The broker exists to fit
-an invoice into eight digits a customer can type, and nobody types a
-confirmation. Clients should still tag that confirmation with the code it
-followed (event 6), so the merchant can recognise the customer it was paired
-with: [spec.md, After the match](spec.md#after-the-match). The
-broker plays no part in it.
+What the customer sends after the match (a reply, or a payment confirmation)
+goes directly to the merchant, or to whoever the text names, never through the
+broker: the customer now has the merchant's pubkey and needs no code. A message
+to the merchant should carry the code it followed (event 6), so the merchant
+can recognise the customer it was paired with; a message to anyone else
+carries none: [spec.md, After the match](spec.md#after-the-match).
 
 Full event examples for every hop: [flow-examples.md](flow-examples.md).
 Public spec, for client implementers: [spec.md](spec.md).
@@ -119,7 +118,7 @@ NIP-17 in the broker (`src/nip17.ts`):
 
 | direction | `i` tag | content (decrypted) | extra tags |
 | --- | --- | --- | --- |
-| merchant to broker | `request_regby_code` | any text, e.g. `defito://...` | |
+| merchant to broker | `request_regby_code` | any text, e.g. a link; `""` only pairs | |
 | broker to merchant | `regby_code` | the merchant's text, sent back | `regby_code` = the code, e.g. `42891337` |
 | customer to broker | `request_regby_content` | `""` | `regby_code` = the code (required) |
 | broker to customer | `regby_content` | the merchant's text | `regby_code`; `from` = merchant hex pubkey |
@@ -192,12 +191,12 @@ naming nobody (see [Redeeming](#redeeming-request_regby_content)).
    the `regby_code` tag.
 
 **Validity is anchored to the request's `created_at`**, not to when the broker
-received it, so the POS and the broker count down from the same instant. The
-merchant signed that timestamp, so nothing is echoed back.
+received it, so the merchant's app and the broker count down from the same
+instant. The merchant signed that timestamp, so nothing is echoed back.
 
 **Content is opaque.** Whatever the text says, it gets a code. Validating it
-(for a `defito://` invoice: networks, recipients, amounts) is the
-recipient's job. What the app must check now that the broker checks nothing:
+(where a link leads; for a payment request, networks, recipients and amounts)
+is the recipient's job. What an app must check:
 [recipient-checks.md](recipient-checks.md).
 
 ### Redeeming (`request_regby_content`)
@@ -366,9 +365,10 @@ adding or changing a relay.
 
 > **Trust note.** For 72 h after issue the live store holds the plaintext
 > content, so a compromised broker could hand the customer different content
-> (for an invoice, a different recipient). Recipients must treat every
-> content as untrusted: the wallet validates the invoice and the customer
-> confirms recipient and amount on-device before signing. Future hardening,
+> (a different link, or for a payment request a different recipient).
+> Recipients must treat every content as untrusted: the customer's app
+> validates it, and for a payment the customer confirms recipient and amount
+> on-device before signing. Future hardening,
 > out of scope today: the merchant signs the content and the customer verifies
 > it against the merchant's npub.
 
@@ -381,9 +381,10 @@ adding or changing a relay.
   characters (fewer with line breaks, quotes or non-ASCII text), for NIP-04
   merchants too. Longer ones need the relays' size cap
   raised.
-- The ZentenPay wallet sends event 6 as a kind 4, an exception kept because it
-  is already built; the spec makes event 6 NIP-17. A merchant app that wants
-  ZentenPay customers' event 6 has to read kind 4 as well.
+- One customer app, written before the spec settled, sends event 6 as a kind
+  4, an exception kept because it already ships; the spec makes event 6
+  NIP-17. A merchant app that wants event 6 from that app's users must also
+  read kind 4.
 
 - Not yet verified that every relay and NIP-04 client accepts a kind 4 with
   empty content; some clients may try to decrypt `""` and throw. Every
