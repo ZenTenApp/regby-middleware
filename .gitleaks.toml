@@ -1,6 +1,6 @@
 # Secret scan (gitleaks). Runs in two places:
-# - .githooks/pre-commit, on the staged change, once a clone enables it with
-#   `npm run hooks:install`;
+# - .githooks/pre-commit, on the staged change, once a clone enables it
+#   (`npm install` does, outside CI; or `npm run hooks:install`);
 # - checks.yml's `secrets` job, on every commit a PR or a push adds, with the
 #   copy of this file from before the change (the PR's base, or the branch tip
 #   before the push), so a change cannot allowlist its own finding. A base

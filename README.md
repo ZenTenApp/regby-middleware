@@ -79,8 +79,7 @@ carries: validating it is the recipient's job.
 Requires Node 22.5 or newer (`node:sqlite`).
 
 ```bash
-npm install
-npm run hooks:install     # once per clone: gitleaks scans each commit for secrets
+npm install               # also enables the gitleaks pre-commit scan (`prepare`)
 cp .env.example .env      # set REGBY_PRIVATE_KEY and REGBY_RELAYS
 npm run dev               # broker, restarts on change
 ```
@@ -127,7 +126,7 @@ npm run dev:audit-sink    # in a second terminal
 | `npm run typecheck` | `tsc --noEmit` over sources and tests |
 | `npm test` | Node test runner. The Postgres tests run only with `REGBY_AUDIT_TEST_DATABASE_URL` and `REGBY_AUDIT_TEST_DATABASE_CA` set |
 | `npm run test:coverage` | The same, with coverage to `coverage/` (pull requests show it as a comment) |
-| `npm run hooks:install` | Install the pinned gitleaks and enable `.githooks/pre-commit` |
+| `npm run hooks:install` | Install the pinned gitleaks and enable `.githooks/pre-commit`; `npm install` runs it, outside CI |
 | `npm run e2e` | End-to-end run on mock relays, or the real DM relays with `E2E_RELAYS` (see below) |
 
 ## End-to-end tests
