@@ -1,0 +1,18 @@
+#!/bin/sh
+# Secret scan of the staged change, before it becomes history. A key that is
+# pushed stays in every clone even after a follow-up commit deletes it, and the
+# CI scan only runs after the push. Rules: .gitleaks.toml.
+#
+# Enable once per clone: npm run hooks:install (also installs the pinned
+# gitleaks into .git/gitleaks via scripts/install-gitleaks.sh).
+
+# Only the pinned copy, never one found on PATH: the hook and CI scan with the
+# same version or the pin means nothing.
+gitleaks="$(git rev-parse --git-path gitleaks)/gitleaks"
+if [ ! -x "$gitleaks" ]; then
+  echo "pre-commit: the pinned gitleaks is not installed, so the staged change cannot be scanned for secrets." >&2
+  echo "Run: npm run hooks:install" >&2
+  exit 1
+fi
+
+exec "$gitleaks" git --pre-commit --staged --redact --no-banner --config .gitleaks.toml

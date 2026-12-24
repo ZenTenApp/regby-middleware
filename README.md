@@ -80,6 +80,7 @@ Requires Node 22.5 or newer (`node:sqlite`).
 
 ```bash
 npm install
+npm run hooks:install     # once per clone: gitleaks scans each commit for secrets
 cp .env.example .env      # set REGBY_PRIVATE_KEY and REGBY_RELAYS
 npm run dev               # broker, restarts on change
 ```
@@ -125,6 +126,8 @@ npm run dev:audit-sink    # in a second terminal
 | `npm start` / `npm run start:audit-sink` | Run the compiled build |
 | `npm run typecheck` | `tsc --noEmit` over sources and tests |
 | `npm test` | Node test runner. The Postgres tests run only with `REGBY_AUDIT_TEST_DATABASE_URL` and `REGBY_AUDIT_TEST_DATABASE_CA` set |
+| `npm run test:coverage` | The same, with coverage to `coverage/` (pull requests show it as a comment) |
+| `npm run hooks:install` | Install the pinned gitleaks and enable `.githooks/pre-commit` |
 | `npm run e2e` | End-to-end run on mock relays, or the real DM relays with `E2E_RELAYS` (see below) |
 
 ## End-to-end tests
@@ -159,12 +162,15 @@ ciphertext). Two runs of the same code give the same report, so
 ### In CI
 
 `.github/workflows/checks.yml` runs on every pull request into a deployed
-branch (`main`, `staging`, `staging-2`): typecheck and unit tests, and the
-end-to-end on the mock relays. The report goes on the pull request as one
-comment, updated on every push, with "Wire changes vs `<branch>`" against the
-report of the base branch's last push, and in full in the job summary and the
-`e2e-report` artifact. Both jobs are meant as required checks on those
-branches.
+branch (`main`, `staging`, `staging-2`): typecheck and unit tests with
+coverage, the end-to-end on the mock relays, and a gitleaks scan of the
+commits the pull request adds. The coverage table and the end-to-end report
+each go on the pull request as one comment, updated on every push. The report
+has "Wire changes vs `<branch>`" against the report of the base branch's last
+push, and is in full in the job summary and the `e2e-report` artifact. A push
+to one of those branches runs the end-to-end and the scan of the commits it
+adds. "Typecheck and unit tests", "End-to-end (mock relays)" and "secrets" are
+meant as required checks on those branches.
 
 ### On the real relays (manual)
 
