@@ -4,13 +4,16 @@
 # updated in place on every push, with the full report in the job summary and
 # the `e2e-report` artifact.
 #
-# A push to one of those branches runs the end-to-end alone: its report is the
+# A push to one of those branches runs the end-to-end, whose report is the
 # baseline the next pull request into that branch compares its wire against
-# ("Wire changes vs <branch>").
+# ("Wire changes vs <branch>"), and the secret scan.
 #
-# Both jobs are meant as required checks on each of those branches
-# (Settings > Branches > Require status checks): "Typecheck and unit tests"
-# and "End-to-end (mock relays)".
+# The unit tests run with coverage, posted on the pull request as one comment.
+# The `secrets` job scans every commit a pull request or a push adds.
+#
+# The jobs are meant as required checks on each of those branches
+# (Settings > Branches > Require status checks): "Typecheck and unit tests",
+# "End-to-end (mock relays)" and "secrets".
 name: Checks
 
 on:
@@ -22,9 +25,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same pull request replaces the running checks.
+# A newer push to the same pull request replaces the running checks. A push
+# run gets a group of its own, so it is never cancelled or replaced: the next
+# push scans only its own commits, and would leave this push's unscanned.
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.ref }}
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -33,15 +38,42 @@ jobs:
     # On a push, deploy.yml already runs them before deploying.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    outputs:
+      table: ${{ steps.coverage.outputs.table }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+
+      # The suite once, with coverage: lcov to coverage/lcov.info for the
+      # summary below, Node's text table to the log.
+      - run: npm run test:coverage
+
+      # The table goes to the run page and to a job output coverage-comment
+      # posts; the totals to an annotation on the PR's Checks page. Random
+      # delimiter so no table line can end the output early.
+      - name: Coverage summary
+        id: coverage
+        run: |
+          table="$RUNNER_TEMP/coverage.md"
+          sh scripts/coverage-summary.sh coverage/lcov.info > "$table"
+          cat "$table" >> "$GITHUB_STEP_SUMMARY"
+          sh scripts/coverage-summary.sh coverage/lcov.info notice
+          delim="COVERAGE_$(openssl rand -hex 16)"
+          { echo "table<<$delim"; cat "$table"; echo "$delim"; } >> "$GITHUB_OUTPUT"
+
+      - name: Upload coverage (lcov)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-lcov
+          path: coverage/lcov.info
+          retention-days: 14
 
   e2e:
     name: End-to-end (mock relays)
@@ -56,6 +88,8 @@ jobs:
       REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
@@ -133,3 +167,142 @@ jobs:
           else
             gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null
           fi
+
+  # test's coverage table as ONE PR comment, edited on every push. Its own job
+  # because it holds a write token and test has run dependency code; jobs run
+  # on separate machines. Checks nothing out, installs nothing, and hands the
+  # table (untrusted: test wrote it) to gh as a plain string, never evaluated.
+  # Posts whenever the summary step wrote a table, even if a step after it failed.
+  # Skipped for forks and Dependabot, whose tokens are read-only.
+  coverage-comment:
+    needs: test
+    if: >-
+      ${{ !cancelled() && needs.test.outputs.table != ''
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post or update the coverage comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COVERAGE: ${{ needs.test.outputs.table }}
+        run: |
+          marker='<!-- ci-coverage -->'
+          body=$(printf '%s\n%s\n\n%s' "$marker" "$COVERAGE" "_Commit ${HEAD_SHA}, [CI run](${RUN_URL})._")
+          # Ours only: anyone can paste the marker into a comment. No "| head": the
+          # default shell has no pipefail, so a failed lookup would post a duplicate.
+          ids=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")
+          id=${ids%%$'\n'*}
+          if [ -n "$id" ]; then
+            method=PATCH url="repos/$REPO/issues/comments/$id"
+          else
+            method=POST url="repos/$REPO/issues/$PR/comments"
+          fi
+          # -f, never -F: -F reads "@path" as a file and turns "true" into a boolean.
+          gh api --method "$method" "$url" -f body="$body" --silent
+
+  # Secret scan of every commit a PR or a push adds (gitleaks). The pre-commit
+  # hook (.githooks/pre-commit) catches a key before it becomes history, but
+  # only in a clone that enabled it; this is the backstop for every other clone.
+  # No dependency is installed here, so nothing from the scanned tree executes.
+  #
+  # Both events run the scanned commit's own copy of this file, so the
+  # guarantees below bind a PR only once branch protection marks this job
+  # required, and a push only against honest mistakes: whoever can push can
+  # also edit this job away. The PR or push that adds this job fails here by
+  # design: the commit before it has no installer to trust yet.
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history, for the commit range)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The commits to scan, and the commit whose rules and installer are
+      # trusted: a PR's base, or the branch tip before a push, so neither can
+      # allowlist its own finding. A push that creates the branch has no tip
+      # before it, and a force push leaves the old tip on no ref: both scan the
+      # pushed commit's whole history, with the default branch's rules for a new
+      # branch.
+      - name: Commits to scan
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            trusted=$PR_BASE log="$PR_BASE..$PR_HEAD"
+          elif [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            trusted=$DEFAULT_BRANCH log=$AFTER
+          # Fails for an old tip this clone lacks as well as for a rewrite.
+          elif git merge-base --is-ancestor "$BEFORE" "$AFTER" 2>/dev/null; then
+            trusted=$BEFORE log="$BEFORE..$AFTER"
+          else
+            trusted=$BEFORE log=$AFTER
+          fi
+          { echo "trusted=$trusted"; echo "log=$log"; } >> "$GITHUB_OUTPUT"
+
+      # The trusted commit's rules and installer (above), so a change can
+      # neither allowlist its own finding nor swap in a "gitleaks" that always
+      # passes. The scanned tree's own .gitleaks.toml, .gitleaksignore and
+      # install script are never used.
+      - name: Checkout the trusted commit (gitleaks rules and installer)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.range.outputs.trusted }}
+          path: .gitleaks-base
+          persist-credentials: false
+          sparse-checkout: |
+            .gitleaks.toml
+            .gitleaksignore
+            scripts/install-gitleaks.sh
+          sparse-checkout-cone-mode: false
+
+      # The pinned, sha256-checked release the pre-commit hook also uses.
+      - name: Install gitleaks
+        run: |
+          # Never fall back to the scanned copy: a base without the installer
+          # means the pin is missing, and a missing pin must block.
+          if [ ! -f .gitleaks-base/scripts/install-gitleaks.sh ]; then
+            echo "::error::the base has no scripts/install-gitleaks.sh; refusing to run the scanned commit's own copy"
+            exit 1
+          fi
+          sh .gitleaks-base/scripts/install-gitleaks.sh "$RUNNER_TEMP/gitleaks-bin"
+
+      - name: Scan the commits
+        env:
+          LOG: ${{ steps.range.outputs.log }}
+        run: |
+          # Without --config gitleaks would read the scanned .gitleaks.toml, so
+          # a base with no rules gets the built-in ones explicitly: stricter,
+          # never looser, so deleting the file from the base buys a change
+          # nothing. gitleaks ALSO reads <source>/.gitleaksignore whatever
+          # --gitleaks-ignore-path says, so the scanned copy is removed first.
+          # The scan reads commits, not the working tree, so nothing is lost.
+          rm -f .gitleaksignore
+          config="$RUNNER_TEMP/gitleaks.toml"
+          if [ -f .gitleaks-base/.gitleaks.toml ]; then
+            cp .gitleaks-base/.gitleaks.toml "$config"
+          else
+            echo "::warning::the base has no .gitleaks.toml; scanning with gitleaks' built-in rules"
+            printf '[extend]\nuseDefault = true\n' > "$config"
+          fi
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" git \
+            --log-opts="$LOG" \
+            --config "$config" \
+            --gitleaks-ignore-path .gitleaks-base \
+            --redact --no-banner --exit-code 1 \
+            .

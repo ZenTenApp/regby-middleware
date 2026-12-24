@@ -20,21 +20,21 @@ loudly instead of running half configured. Integers must be positive.
 | variable | default | meaning |
 | --- | --- | --- |
 | `REGBY_PRIVATE_KEY` | required | The broker's Nostr secret key, 64 hex characters. Used to decrypt requests and sign replies. It holds no funds. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. |
-| `REGBY_EXPECTED_PUBKEY` | unset | Hex public key the private key must derive to. When set, a mismatch stops the boot: protects against deploying the wrong key. The app hardcodes this key as `REGBY_MIDDLEMAN_PUBKEY`. |
-| `REGBY_RELAYS` | required | Comma-separated `wss://` relay URLs. Must equal the app's `REGBY_RELAYS` (`config/nostr.ts`), or requests and replies never meet. |
+| `REGBY_EXPECTED_PUBKEY` | unset | Hex public key the private key must derive to. When set, a mismatch stops the boot: protects against deploying the wrong key. Set it to the key the broker's operator publishes ([spec.md, The broker's key](spec.md#the-brokers-key)). |
+| `REGBY_RELAYS` | required | Comma-separated `wss://` relay URLs. Must be the relays clients publish to and read (`REGBY_REFERENCE_RELAYS` in `@regby/sdk/relays` for the public broker), or requests and replies never meet. |
 
 ### Code lifetime
 
 | variable | default | meaning |
 | --- | --- | --- |
-| `REGBY_CODE_TTL_SECONDS` | `60` | How long a code can be redeemed, counted from the merchant request's `created_at`. Must match the app's `REGBY_CODE_TTL_MS`. |
+| `REGBY_CODE_TTL_SECONDS` | `60` | How long a code can be redeemed, counted from the merchant request's `created_at`. Clients count down the spec's 1 minute, so keep `60` outside tests. |
 | `REGBY_CODE_RETAIN_SECONDS` | `3600` | How long after the request a lapsed code answers `regby_code_expired`. After that it answers `regby_code_locked` until 72 h, then `regby_code_not_found`. |
 | `REGBY_CLOCK_SKEW_SECONDS` | `30` | Tolerance between a request's `created_at` and the server clock. Stamps outside it are clamped so a forged time can't stretch a code's life, or date a reply (one second past its request) too far ahead for the relays. |
 | `REGBY_EVENT_EXPIRY_SECONDS` | `259140` | NIP-40 `expiration` put on every published event (72 h less one minute). Relay retention only, unrelated to code validity. |
 
 Boot checks: `CLOCK_SKEW < CODE_TTL`, `CODE_RETAIN >= CODE_TTL`,
 `CODE_RETAIN + CLOCK_SKEW <= 259200` (72 h), and
-`EVENT_EXPIRY <= 259200` (the DM relays reject events stamped further out).
+`EVENT_EXPIRY <= 259200` (72 h, the spec's limit on `expiration`).
 
 The 72 h reuse window (a code number is never reissued within 72 h of its last
 issue) is a constant, `CODE_REUSE_SECONDS` in `src/store.ts`, not a setting.

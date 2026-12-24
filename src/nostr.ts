@@ -160,11 +160,11 @@ export function createTransport(
   // AUTH must complete BEFORE the first REQ/EVENT, not merely be reachable.
   // nostr-tools sends a subscription's REQ (and a publish's EVENT) the moment
   // the socket opens and only auths reactively, when the relay's `AUTH` frame
-  // arrives (abstract-relay `case "AUTH"`). The two DM relays refuse an
-  // unauthenticated kind-4 read differently, and only one of the refusals is
+  // arrives (abstract-relay `case "AUTH"`). The DM relays refuse an
+  // unauthenticated kind-4 read in two ways, and only one of the refusals is
   // recoverable on its own:
-  //   - dm1 (ORLY) CLOSEs the sub with `auth-required:`, which nostr-tools
-  //     answers by authing and re-issuing the REQ internally.
+  //   - dm1 (bkind) and dm3 (ORLY) CLOSE the sub with `auth-required:`, which
+  //     nostr-tools answers by authing and re-issuing the REQ internally.
   //   - dm2 (nostr-rs-relay) returns a plain EOSE with zero events. No error,
   //     no CLOSED - so nothing tells nostr-tools to redo the REQ and the
   //     subscription stays deaf for the life of that connection.

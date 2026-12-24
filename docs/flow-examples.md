@@ -14,18 +14,19 @@ content** (NIP-04 encrypted on the wire, shown decrypted below): any text,
 opaque to the server, no JSON wrapper. It travels on hops 1, 2, 4 and 5; hop 3
 and every failure carry a raw `""`. The code is never in `content`: it rides
 only in the plaintext `["regby_code", <code>]` tag. The examples use a
-`defito://` payment request; plain text or empty content runs the same five
-hops (empty only pairs the peers). Judging the content is the recipient's job.
+short note with a link; a payment request, any other text or empty content
+runs the same five hops (empty only pairs the peers). Judging the content is
+the recipient's job.
 
 Rules (intents, failures, tags, code lifecycle, retention) live in
 [protocol.md](protocol.md); this page only shows the events.
 
 ## Hop 1 - merchant → middleman (`i: request_regby_code`)
 
-Decrypted `content` (here, a merchant's multi-option payment request; any text works):
+Decrypted `content`:
 ```
-defito://base/0x075eC7591B346391cBe5BdEc297bB1C80D335807&amount=EURC:1.00&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721&valid_until=1750580100
-defito://bnbchain,solana,ethereum,tron/coffeeshop@swap-provider.com&amount=USDT,USDC,PYUSD:1.18&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721&valid_until=1750580100
+Hi, it's Ana. The photos from Saturday:
+https://example.com/album/9f2c14ab7e5d4083b6a1cc90de3f7721
 ```
 Event on relay:
 ```json
@@ -43,14 +44,14 @@ Event on relay:
   "sig": "…"
 }
 ```
-Server: read `i:request_regby_code` → decrypt → drop it silently if it is binary or too long for its largest reply to fit the relays → `store.mint(content, clampToClock(created_at), { merchant pubkey, request event id })` → 8-digit code (SQLite row), valid 1 min from the merchant's `created_at` (or until first redeem), answering `regby_code_expired` for 1 h and held back from reuse for 72 h. The content is stored verbatim and never read: networks, coins, amounts, even whether it is a `defito://` invoice at all, are the receiving wallet's to check.
+Server: read `i:request_regby_code` → decrypt → drop it silently if it is binary or too long for its largest reply to fit the relays → `store.mint(content, clampToClock(created_at), { merchant pubkey, request event id })` → 8-digit code (SQLite row), valid 1 min from the merchant's `created_at` (or until first redeem), answering `regby_code_expired` for 1 h and held back from reuse for 72 h. The content is stored verbatim and never read: what it says, where a link leads and a payment request's networks and amounts are for the receiving app to check.
 
 ## Hop 2 - middleman → merchant (`i: regby_code`)
 
 Decrypted `content` (the merchant's own hop 1 content, sent back):
 ```
-defito://base/0x075eC7591B346391cBe5BdEc297bB1C80D335807&amount=EURC:1.00&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721&valid_until=1750580100
-defito://bnbchain,solana,ethereum,tron/coffeeshop@swap-provider.com&amount=USDT,USDC,PYUSD:1.18&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721&valid_until=1750580100
+Hi, it's Ana. The photos from Saturday:
+https://example.com/album/9f2c14ab7e5d4083b6a1cc90de3f7721
 ```
 Event:
 ```json
@@ -105,8 +106,8 @@ Server: `store.redeem("42891337", customer pubkey)` → found + unexpired → re
 
 Decrypted `content` (exactly what the merchant sent):
 ```
-defito://base/0x075eC7591B346391cBe5BdEc297bB1C80D335807&amount=EURC:1.00&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721&valid_until=1750580100
-defito://bnbchain,solana,ethereum,tron/coffeeshop@swap-provider.com&amount=USDT,USDC,PYUSD:1.18&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721&valid_until=1750580100
+Hi, it's Ana. The photos from Saturday:
+https://example.com/album/9f2c14ab7e5d4083b6a1cc90de3f7721
 ```
 Event:
 ```json
@@ -127,7 +128,7 @@ Event:
   "id": "…", "sig": "…"
 }
 ```
-Customer matches by `["e", <its request id>]`, decrypts → content (here a `defito://` invoice) → `ingestPaymentUri` → confirm → pay.
+Customer matches by `["e", <its request id>]`, decrypts → content → the app checks it ([recipient-checks.md](recipient-checks.md)) → shows it (for a payment request: confirm → pay).
 `created_at` is one second past hop 3's, so a client that lists both, as a NIP-17 chat does, shows hop 3 first. Every reply is dated this way, hop 2 included.
 `from` is the hex pubkey of the key that signed hop 1 (plaintext, unlike the content).
 
@@ -142,8 +143,8 @@ customer who sends the code inside its minute gets the merchant a
 
 Decrypted `content` (exactly what the customer received in hop 4):
 ```
-defito://base/0x075eC7591B346391cBe5BdEc297bB1C80D335807&amount=EURC:1.00&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721&valid_until=1750580100
-defito://bnbchain,solana,ethereum,tron/coffeeshop@swap-provider.com&amount=USDT,USDC,PYUSD:1.18&nostr=npub1e2yuky03caw4ke3zy68lg0fz3r4gkt94hx4fjmlelacyljgyk79svn3eef&order_id=9f2c14ab7e5d4083b6a1cc90de3f7721&valid_until=1750580100
+Hi, it's Ana. The photos from Saturday:
+https://example.com/album/9f2c14ab7e5d4083b6a1cc90de3f7721
 ```
 Event:
 ```json
@@ -164,8 +165,9 @@ Event:
   "id": "…", "sig": "…"
 }
 ```
-`e` is the merchant's own hop 1 event, so the POS can match the notice to the
-code it is showing. `to` is the customer's hex pubkey, in plaintext.
+`e` is the merchant's own hop 1 event, so the merchant's app can match the
+notice to the code it is showing. `to` is the customer's hex pubkey, in
+plaintext.
 `created_at` is one second past hop 4's, not when it published, so every
 client lists hop 4 first. An app that predates this intent drops the event
 as unknown.
@@ -237,9 +239,9 @@ To the merchant, on their own hop 1 like hop 5, with empty content and no
 
 ## After hop 5 - customer → merchant, directly (recommended)
 
-The server's part ends here. The customer's next DM to the merchant (in the
-payment case, the `defifrom://` confirmation) goes straight to the merchant
-and should carry `["regby_code","42891337"]`, so the merchant can match it to
+The server's part ends here. The customer's next DM to the merchant (a reply,
+or a payment confirmation) goes straight to the merchant and should carry
+`["regby_code","42891337"]`, so the merchant can match it to
 the customer named in hop 5's `to`. Rules and an example:
 [spec.md, Event 6](spec.md#event-6).
 

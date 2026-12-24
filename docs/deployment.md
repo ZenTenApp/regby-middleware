@@ -50,8 +50,9 @@ docker compose up -d --build
 docker compose logs regby | grep -E 'booting|Broker started'
 ```
 
-The boot log prints `pubkey` (must be the app's `REGBY_MIDDLEMAN_PUBKEY`) and
-`dbPath` (must be `/data/regby.db`, i.e. on the mount).
+The boot log prints `pubkey` (must be the key its operator publishes,
+[spec.md, The broker's key](spec.md#the-brokers-key)) and `dbPath` (must be
+`/data/regby.db`, i.e. on the mount).
 
 ### Adding the audit sink
 
@@ -72,8 +73,9 @@ docker compose logs audit-sink | grep 'Audit sink listening'
 
 The sink creates the `events` table, its indexes and column comments on first
 start. Give it its own database role with rights on that database only. **The
-table is a payment history** (pubkeys, recipients, amounts): restrict access
-to it and to its backups like any customer database.
+table holds every exchange** (pubkeys and the texts carried, a payment
+request's recipients and amounts included): restrict access to it and to its
+backups like any customer database.
 
 Without `COMPOSE_FILE` the same stack can be started explicitly:
 
@@ -279,7 +281,7 @@ data/
 - **Inspecting a code.** The live file keeps each code's content and origin
   for 72 h:
   `sqlite3 data/YYYY/MM/regby-<today>.db "SELECT * FROM codes WHERE code='48213907'"`.
-  Treat this as production payment data.
+  Treat this as production user data.
 
 ### Audit queries
 
@@ -297,7 +299,7 @@ explained in [audit-events.md](audit-events.md).
 | --- | --- |
 | Audit token | Set the new value in both `.env` and `.env.audit-sink`, then `docker compose up -d`. Records sent during the swap get `401`, which the broker retries, so none are lost. |
 | Database password | Update `REGBY_AUDIT_DATABASE_URL` in `.env.audit-sink`, `docker compose up -d audit-sink`. |
-| Broker Nostr key | Breaking: the app hardcodes the broker's pubkey. Ship an app release with the new pubkey first, then change `REGBY_PRIVATE_KEY` and `REGBY_EXPECTED_PUBKEY`. Codes issued under the old key stop being reachable. |
+| Broker Nostr key | Breaking: clients use the key the broker's operator publishes ([spec.md, The broker's key](spec.md#the-brokers-key)). Change `REGBY_PRIVATE_KEY` and `REGBY_EXPECTED_PUBKEY` and update the published key in one window: a client switches at its next session once 2 sources name the new key, and its requests in between go unanswered. An app that hardcodes the key, against the spec's advice, needs a release first. Codes issued under the old key stop being reachable. |
 
 ## Upgrading older installs
 

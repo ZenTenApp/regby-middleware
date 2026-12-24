@@ -1,15 +1,21 @@
 /**
  * A stand-in for the dedicated DM relays, in process, so the end-to-end run
  * needs no network and can gate a pull request. It enforces what the broker
- * depends on, as the probes of 2026-11-29 found it on dm1 and dm2:
- *   - NIP-42: a challenge on connect; reads and writes need a logged-in key.
- *   - an unauthenticated read refused the way dm1 (ORLY) refuses it, `CLOSED
+ * depends on, as the probes of 2026-11-29 and 2026-12-23 found it on the DM
+ * relays:
+ *   - NIP-42: a challenge on connect (dm1 sends its own only once asked to
+ *     read or write); reads and writes need a logged-in key.
+ *   - an unauthenticated read refused the way dm1 and dm3 refuse it, `CLOSED
  *     auth-required:`, or answered the way dm2 (nostr-rs-relay) does, a plain
  *     EOSE on a subscription that stays deaf (`UnauthedRead`).
  *   - a kind 4 served only to its author and `p`, a kind 1059 only to its `p`.
  *   - kinds 4 and 1059 only (kind 5 refused), a `client` tag on every write,
- *     event JSON at most 4096 bytes, NIP-40 expiration at most 72 h out, and
- *     nothing served past it.
+ *     event JSON at most 4096 bytes, and nothing served past its NIP-40
+ *     expiration.
+ *
+ * One rule is the spec's, not the relays': an expiration over 72 h out is
+ * refused, so a run fails when the broker stamps one.
+ *
  * The size and `client` refusals carry the real relays' strings; the others
  * are this mock's own wording.
  *
@@ -22,7 +28,7 @@ import { matchFilter } from 'nostr-tools/filter';
 import { verifyEvent, type Event } from 'nostr-tools/pure';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { GIFT_WRAP_KIND, isSignedEvent } from '../nip17.ts';
-import { RELAY_MAX_EVENT_BYTES, RELAY_MAX_EXPIRY_SECONDS, REGBY_KIND, tagValue } from '../protocol.ts';
+import { MAX_EXPIRY_SECONDS, RELAY_MAX_EVENT_BYTES, REGBY_KIND, tagValue } from '../protocol.ts';
 import { nowSeconds } from '../time.ts';
 
 /** How a relay answers a read from a connection that has not logged in. */
@@ -177,7 +183,7 @@ export class MockRelay {
     const expiration = expirationOf(event);
     const now = nowSeconds();
     if (expiration !== null && expiration <= now) return 'invalid: event has expired';
-    if (expiration !== null && expiration > now + RELAY_MAX_EXPIRY_SECONDS) return 'blocked: expiration too far out';
+    if (expiration !== null && expiration > now + MAX_EXPIRY_SECONDS) return 'blocked: expiration too far out';
     return null;
   }
 

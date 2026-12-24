@@ -1,0 +1,19 @@
+# Secret scan (gitleaks). Runs in two places:
+# - .githooks/pre-commit, on the staged change, once a clone enables it
+#   (`npm install` does, outside CI; or `npm run hooks:install`);
+# - checks.yml's `secrets` job, on every commit a PR or a push adds, with the
+#   copy of this file from before the change (the PR's base, or the branch tip
+#   before the push), so a change cannot allowlist its own finding. A base
+#   without this file is scanned with gitleaks' built-in rules, which are
+#   stricter, not looser.
+#
+# The broker's key and the database credentials live in env files that are
+# never tracked (.gitignore), so nothing is allowlisted. A path belongs in an
+# allowlist only when everything in it is a PUBLISHED test vector or a
+# throwaway generated for the test, with the reason written next to it, and the
+# list names files, never folders.
+
+title = "regby-middleware"
+
+[extend]
+useDefault = true

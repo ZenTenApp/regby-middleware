@@ -33,10 +33,10 @@ can say whether the reply reached a relay (`delivered`).
 | `ts` | bigint | no | Broker time, in unix seconds, when the request was answered. Use `to_timestamp(ts)` to read it as a date. |
 | `event` | text | no | What happened. See [Events](#events). |
 | `pubkey` | text | no | Full 64-character hex pubkey of whoever sent the request. See [Events](#events) for whether that is the merchant or the customer. |
-| `request_event` | text | no | Id of the incoming request this row answers: the kind 4 event's, or for NIP-17 the inner kind 14 message's (what replies name in `e`). The relays keep events for at most 72 h. |
+| `request_event` | text | no | Id of the incoming request this row answers: the kind 4 event's, or for NIP-17 the inner kind 14 message's (what replies name in `e`). Events carry an `expiration` of at most 72 h, and the relays drop them then. |
 | `spec` | text | yes | DM spec the reply or notice went out in: `nip04` (kind 4) or `nip17` (gift wrap). A reply uses its request's spec; a `merchant_notified` uses the spec the merchant requested the code in. Null on rows from before NIP-17, all `nip04`. |
 | `code` | text | yes | The 8-digit code. For `code_issued` it is the code that was issued. For `redeem`, `redeem_refused` and `blacklisted`/`guessing` it is the code the customer typed. For `merchant_notified` it is the code the notice is about. |
-| `content` | text | yes | The full content as sent: any text, a `defito://` invoice or empty included. Set **only** for served requests (`code_issued`, `regby_busy`, `redeem`) and for the delivered `merchant_notified`, which echoes it. A conflict notice carries none, so its row has none either. |
+| `content` | text | yes | The full content as sent: any text, empty included. Set **only** for served requests (`code_issued`, `regby_busy`, `redeem`) and for the delivered `merchant_notified`, which echoes it. A conflict notice carries none, so its row has none either. |
 | `reason` | text | yes | Why the request was refused. See [reason values](#reason-values). |
 | `delivered` | boolean | yes | Whether the reply reached at least one relay. Null when no reply was sent. See [delivered](#delivered). |
 | `received_at` | bigint | no | Sink time, in unix seconds, when the row was stored. If it is much later than `ts`, the sink or the database was down and the broker kept retrying. |
@@ -75,7 +75,7 @@ A "-" means the column is null for that event.
 ### The lifecycle of one code
 
 ```
-code_issued ──▶ redeem                     (normal payment)
+code_issued ──▶ redeem                     (normal exchange)
             ──▶ redeem_refused / expired   (customer was too late, the code lives 60 s)
             ──▶ redeem ──▶ redeem / repeat             (the same customer again, inside the minute)
             ──▶ redeem ──▶ redeem_refused / redeemed   (another customer with the same code: a conflict)

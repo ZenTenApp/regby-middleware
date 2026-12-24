@@ -1,12 +1,15 @@
 # regby-middleware
 
-Nostr broker for **ReGBY**: one-time 8-digit codes for the ZenTenPay
-wallet.
+Nostr broker for **ReGBY**, an open protocol any app can use: one-time 8-digit
+codes that pair two users and can hand a short text from one to the other. The
+protocol is defined in [docs/spec.md](docs/spec.md).
 
-A merchant sends the broker any text (typically a `defito://` payment
-request) in an encrypted Nostr DM and gets back an 8-digit code. The customer
-types the code into their wallet, which sends it to the broker and receives
-the merchant's text. The broker then tells each side who the other was.
+A merchant sends the broker any text (a note, a link, a payment request, or
+nothing, just to pair) in an encrypted Nostr DM and gets back an 8-digit code.
+The customer types the code into their app, which sends it to the broker and
+receives the merchant's text. The broker then tells each side who the other
+was. *Merchant* and *customer* are the spec's role names: the user who shows
+the code and the user who types it.
 
 ```mermaid
 sequenceDiagram
@@ -35,8 +38,8 @@ sequenceDiagram
 
 Events 1 to 5 go through the broker. Event 6 does not: after the match the
 two users message each other directly, and the customer's client tags its
-message (in the payment case, the `defifrom://` confirmation) with the code,
-so the merchant can tell it apart from a stranger's. Details:
+message (a reply, or a payment confirmation) with the code, so the merchant
+can tell it apart from a stranger's. Details:
 [docs/spec.md, After the match](docs/spec.md#after-the-match).
 
 The code never travels in a message's content, only in its plaintext
@@ -54,8 +57,8 @@ Every message is an encrypted DM, NIP-17 (recommended) or NIP-04, on
 dedicated DM relays that serve a DM only to its recipient (and a kind 4 to its
 author) ([Read access](docs/protocol.md#read-access)). The broker answers each
 request in the spec it came in, so a merchant and a customer never need to
-share one ([Two DM specs](docs/protocol.md#two-dm-specs)). The broker holds **no funds and
-no wallet keys**, only its own Nostr key, and never interprets the content it
+share one ([Two DM specs](docs/protocol.md#two-dm-specs)). The broker holds **no user keys and
+no funds**, only its own Nostr key, and never interprets the content it
 carries: validating it is the recipient's job.
 
 ## Documentation
@@ -69,22 +72,23 @@ carries: validating it is the recipient's job.
 | [docs/deployment.md](docs/deployment.md) | Containers, audit sink setup, CI deploy, operations, backups, upgrades |
 | [docs/audit-events.md](docs/audit-events.md) | The audit table: columns, events, reasons |
 | [docs/audit-queries.sql](docs/audit-queries.sql) | Ready-made audit queries |
-| [docs/recipient-checks.md](docs/recipient-checks.md) | Content checks the app must do, now that the broker does none |
+| [docs/recipient-checks.md](docs/recipient-checks.md) | Content checks every app must do: the broker does none |
 
 ## Quick start
 
 Requires Node 22.5 or newer (`node:sqlite`).
 
 ```bash
-npm install
+npm install               # also enables the gitleaks pre-commit scan (`prepare`)
 cp .env.example .env      # set REGBY_PRIVATE_KEY and REGBY_RELAYS
 npm run dev               # broker, restarts on change
 ```
 
-The boot log prints the broker's `pubkey`: the app must hardcode the same
-value as `REGBY_MIDDLEMAN_PUBKEY`. Set `REGBY_EXPECTED_PUBKEY` to have the
-broker check it. Use a separate key for local runs, or the local broker will
-answer production traffic on the shared relays.
+The boot log prints the broker's `pubkey`, which must be the key its operator
+publishes ([docs/spec.md, The broker's key](docs/spec.md#the-brokers-key)).
+Set `REGBY_EXPECTED_PUBKEY` to have the broker check it. Use a separate key for
+local runs, or the local broker will answer production traffic on the shared
+relays.
 
 `REGBY_RELAYS` must only list relays with that read rule. Codes ride in
 plaintext tags, so on a public relay any reader can see a live code and redeem
@@ -121,6 +125,8 @@ npm run dev:audit-sink    # in a second terminal
 | `npm start` / `npm run start:audit-sink` | Run the compiled build |
 | `npm run typecheck` | `tsc --noEmit` over sources and tests |
 | `npm test` | Node test runner. The Postgres tests run only with `REGBY_AUDIT_TEST_DATABASE_URL` and `REGBY_AUDIT_TEST_DATABASE_CA` set |
+| `npm run test:coverage` | The same, with coverage to `coverage/` (pull requests show it as a comment) |
+| `npm run hooks:install` | Install the pinned gitleaks and enable `.githooks/pre-commit`; `npm install` runs it, outside CI |
 | `npm run e2e` | End-to-end run on mock relays, or the real DM relays with `E2E_RELAYS` (see below) |
 
 ## End-to-end tests
@@ -128,12 +134,13 @@ npm run dev:audit-sink    # in a second terminal
 `npm run e2e` starts a broker in-process with a fresh throwaway key, 12 s
 codes and a temporary store, and drives it with fresh client keys. By default
 it runs on two mock relays in the same process (`src/e2e/mock-relay.ts`),
-about 75 s. They enforce what the broker depends on in dm1 and dm2: NIP-42
+about 75 s. They enforce what the broker depends on in the DM relays: NIP-42
 AUTH, a kind 4 served only to its author and `p` and a wrap only to its `p`,
-an unauthenticated read refused as dm1 refuses it (`CLOSED auth-required:`) or
+an unauthenticated read refused as dm1 and dm3 refuse it (`CLOSED auth-required:`) or
 answered as dm2 does (a bare EOSE that stays deaf), a `client` tag on every
-write, 4096 bytes per event, expiration at most 72 h out and honoured, kind 5
-refused.
+write, 4096 bytes per event, expiration honoured, kind 5 refused. They also
+refuse an expiration over 72 h out, which the real relays do not, to catch a
+reply past the spec's limit.
 
 It covers every merchant/customer spec pairing (NIP-04 and NIP-17), several
 customers and a retry in the other spec, codes by age, guessing and the
@@ -154,22 +161,26 @@ ciphertext). Two runs of the same code give the same report, so
 ### In CI
 
 `.github/workflows/checks.yml` runs on every pull request into a deployed
-branch (`main`, `staging`, `staging-2`): typecheck and unit tests, and the
-end-to-end on the mock relays. The report goes on the pull request as one
-comment, updated on every push, with "Wire changes vs `<branch>`" against the
-report of the base branch's last push, and in full in the job summary and the
-`e2e-report` artifact. Both jobs are meant as required checks on those
-branches.
+branch (`main`, `staging`, `staging-2`): typecheck and unit tests with
+coverage, the end-to-end on the mock relays, and a gitleaks scan of the
+commits the pull request adds. The coverage table and the end-to-end report
+each go on the pull request as one comment, updated on every push. The report
+has "Wire changes vs `<branch>`" against the report of the base branch's last
+push, and is in full in the job summary and the `e2e-report` artifact. A push
+to one of those branches runs the end-to-end and the scan of the commits it
+adds. "Typecheck and unit tests", "End-to-end (mock relays)" and "secrets" are
+meant as required checks on those branches.
 
 ### On the real relays (manual)
 
 The mocks cannot notice a real relay changing its rules. Before a release
-that touches envelopes, tags or relay settings, run the same checks on dm1 and
-dm2:
+that touches envelopes, tags or relay settings, run the same checks on the
+relays that take both envelopes, dm2 and dm3 (dm1 refuses gift wraps until
+its config is fixed):
 
 ```bash
-E2E_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run e2e            # about 2 min
-E2E_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run e2e -- --slow  # also waits for replies to expire
+E2E_RELAYS=wss://dm2.nostr.box,wss://dm3.npub.cx npm run e2e            # about 2 min
+E2E_RELAYS=wss://dm2.nostr.box,wss://dm3.npub.cx npm run e2e -- --slow  # also waits for replies to expire
 ```
 
 It never touches the staging or production broker, and its events expire
@@ -183,7 +194,7 @@ throwaway key, then point regby-web at its pubkey:
 # regby-middleware: a fresh key, no audit sink, a temporary store
 export REGBY_PRIVATE_KEY=$(node -e "import('nostr-tools/pure').then(({generateSecretKey})=>import('nostr-tools/utils').then(({bytesToHex})=>console.log(bytesToHex(generateSecretKey()))))")
 REGBY_EXPECTED_PUBKEY= REGBY_AUDIT_URL= REGBY_DB_PATH=/tmp/regby-local.db \
-  REGBY_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box npm run dev
+  REGBY_RELAYS=wss://dm1.zentext.me,wss://dm2.nostr.box,wss://dm3.npub.cx npm run dev
 # its pubkey is in the "regby-middleware booting" line
 
 # regby-web
@@ -214,6 +225,6 @@ VITE_REGBY_MIDDLEMAN_PUBKEY=<that pubkey> npm run dev
 ## License
 
 The code is released under the [MIT License](LICENSE).
-The ReGBY™ name and logo are trademarks of ZenTen and are not covered by the MIT License.
+The ReGBY™ name and logo are trademarks of ZenTenApp and are not covered by the MIT License.
 See [TRADEMARKS.md](TRADEMARKS.md).
 

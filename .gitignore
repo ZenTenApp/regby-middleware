@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# npm run test:coverage
+coverage/
 # Every env file holds keys or credentials; only the documented examples are tracked.
 .env
 .env.*

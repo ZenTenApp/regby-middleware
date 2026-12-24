@@ -8,7 +8,7 @@ import { hexToBytes } from 'nostr-tools/utils';
 import { CODE_REUSE_SECONDS } from './store.ts';
 import { intEnv, optional, required } from './env.ts';
 import { loadAuditToken } from './audit.ts';
-import { RELAY_MAX_EXPIRY_SECONDS } from './protocol.ts';
+import { MAX_EXPIRY_SECONDS } from './protocol.ts';
 import type { AuditConfig } from './audit-sender.ts';
 
 export interface Config {
@@ -155,15 +155,14 @@ export function loadConfig(): Config {
     );
   }
 
-  // Default is the relays' full 72h window less a one-minute clock-skew margin:
-  // they compare the stamp against THEIR clock, so an exact-72h stamp bounces
-  // on a host running even a second fast. Mirrors the app's `RELAY_EXPIRY_MS`.
-  // Every reply carries `eventExpirySeconds`, so a value past the relays' cap
-  // would get every reply bounced: fail loud at boot instead.
-  const eventExpirySeconds = intEnv('REGBY_EVENT_EXPIRY_SECONDS', RELAY_MAX_EXPIRY_SECONDS - 60);
-  if (eventExpirySeconds > RELAY_MAX_EXPIRY_SECONDS) {
+  // Default is the spec's 72 h limit less a one-minute clock-skew margin.
+  // Mirrors the app's `RELAY_EXPIRY_MS`. Every reply carries
+  // `eventExpirySeconds`, so a value past the limit would put every reply out
+  // of spec: fail loud at boot instead.
+  const eventExpirySeconds = intEnv('REGBY_EVENT_EXPIRY_SECONDS', MAX_EXPIRY_SECONDS - 60);
+  if (eventExpirySeconds > MAX_EXPIRY_SECONDS) {
     throw new Error(
-      `REGBY_EVENT_EXPIRY_SECONDS (${eventExpirySeconds}) exceeds the DM relay max (${RELAY_MAX_EXPIRY_SECONDS} = 72h)`,
+      `REGBY_EVENT_EXPIRY_SECONDS (${eventExpirySeconds}) exceeds the spec's limit (${MAX_EXPIRY_SECONDS} = 72h)`,
     );
   }
 

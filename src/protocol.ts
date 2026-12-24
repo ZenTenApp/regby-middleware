@@ -90,9 +90,9 @@ export const MAX_CONTENT_LENGTH = 4096;
  *  (`blocked: event exceeds size limit`), probed 2026-11-29. */
 export const RELAY_MAX_EVENT_BYTES = 4096;
 
-/** The DM relays drop any event whose NIP-40 expiration is further out than
- *  this from their own clock. */
-export const RELAY_MAX_EXPIRY_SECONDS = 72 * 60 * 60;
+/** The furthest NIP-40 expiration the spec allows on a request or reply. Our
+ *  own limit: the DM relays take a later one. */
+export const MAX_EXPIRY_SECONDS = 72 * 60 * 60;
 
 /**
  * The DM relays REJECT any write without a `client` tag
